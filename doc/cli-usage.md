@@ -160,7 +160,11 @@ databusclient deploy [OPTIONS] [DISTRIBUTIONS]...
 - `--metadata`
   - Path to a metadata JSON file, for metadata-based deploy (Mode 2).
 - `--webdav-url`, `--remote`, `--path`
-  - WebDAV/Nextcloud URL, rclone remote name, and remote path, for upload-and-deploy (Mode 3).
+  - WebDAV/Nextcloud URL, rclone remote name, and remote path, for upload-and-deploy (Mode 3). Note: WebDAV file uploads execute via `rclone` subprocess outside the Python requests session.
+- `--max-retries`, `--retries`
+  - Maximum number of HTTP retries for network requests with exponential backoff and jitter where supported by urllib3 (fallback on older versions does not include jitter; default: `3`). Status codes retried: `429, 500, 502, 503, 504`. Applied to idempotent requests (e.g. `GET` during fallback file statistics fetching when checksum or size is omitted from distributions). The Databus publish `POST` request does not retry on status codes by default to prevent accidental non-idempotent re-submission.
+- `--request-timeout`
+  - Timeout in seconds for HTTP network requests (default: `30`).
 
 **Help and further information on deploy command:**
 ```bash
@@ -259,6 +263,8 @@ To authenticate the delete request, you need to provide an API key with `--datab
 If you want to perform a dry run without actual deletion, use the `--dry-run` option. This will show you what would be deleted without making any changes.
 
 As security measure, the delete command will prompt you for confirmation before proceeding with the deletion. If you want to skip this prompt, you can use the `--force` option.
+
+You can configure the HTTP retry policy using `--max-retries` / `--retries` (default: `3`, retries `429, 500, 502, 503, 504` with exponential backoff and jitter where supported by urllib3 on `DELETE` requests) and `--request-timeout` (default: `30` seconds).
 
 #### Examples of using the delete command
 
@@ -460,7 +466,7 @@ Each step declares an `on_error` behavior (defaults to `fail` if not set):
 |---|---|
 | `fail` | Stop the entire workflow immediately if this step fails. |
 | `continue` | Log the failure and move on to the next step anyway. |
-| `retry` | Retry the step up to `max_attempts` times, waiting `delay_seconds` between attempts. If all attempts fail, the workflow stops. |
+| `retry` | Run the step for up to `max_attempts` total attempts (counting the initial execution; with `max_attempts: 1`, the step runs once and is not rerun), waiting `delay_seconds` between attempts. If all attempts fail, the workflow stops. |
 
 ```yaml
   - name: fetch_dataset
@@ -473,6 +479,11 @@ Each step declares an `on_error` behavior (defaults to `fail` if not set):
 ```
 
 A retry re-runs the entire step from scratch, not just the part that failed.
+
+##### HTTP-level retries vs. Workflow-level step retries
+
+- **HTTP-level retry policy (`retries`, `timeout`)**: Workflow steps (`deploy`, `delete`) accept optional `retries` (default: `3`) and `timeout` (default: `30`) properties in their step configuration. Transient HTTP failures (such as 503 Service Unavailable, 429 Rate Limited, 502/504 gateways) are retried at the transport layer for eligible idempotent HTTP methods (e.g. GET and DELETE, while publish POST does not receive status-code retries) using exponential backoff and jitter (where supported by urllib3) without restarting the step.
+- **Workflow-level step retry policy (`on_error: retry`)**: Operates at the orchestration layer. If all HTTP retries within a step are exhausted and an exception is raised, `on_error: retry` re-runs the entire step from scratch for up to `max_attempts` total attempts (which counts the initial step execution; with `max_attempts: 1`, the step runs once and is not rerun), with each new step attempt receiving a fresh series of HTTP retry attempts.
 
 **Delete steps never prompt for confirmation inside a workflow** — since workflows are meant to run unattended, a `delete` step always behaves as if `--force` was passed.
 

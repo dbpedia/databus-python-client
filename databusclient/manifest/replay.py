@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 from databusclient.api.download import download as api_download
+from databusclient.api.utils import get_http_session
 from databusclient.api.delete import delete as api_delete
 from databusclient.api.deploy import (
     create_dataset as api_create_dataset,
@@ -128,6 +129,10 @@ def _replay_delete(
     # same pattern as vault_token / databus_key.
     force = bool(overrides.get("force", False))
 
+    retries = int(overrides.get("retries") or replay_params.get("retries", 3))
+    timeout = int(overrides.get("request_timeout") or replay_params.get("request_timeout", 30))
+    session = get_http_session(retries=retries)
+
     if dry_run:
         api_delete(
             databusURIs=databus_uris,
@@ -135,6 +140,8 @@ def _replay_delete(
             dry_run=True,
             force=True,
             manifest_context=None,
+            session=session,
+            timeout=timeout,
         )
         return {"command": "delete", "executed": False, "dry_run": True}
 
@@ -158,6 +165,8 @@ def _replay_delete(
         dry_run=False,
         force=True,
         manifest_context=None,
+        session=session,
+        timeout=timeout,
     )
     return {"command": "delete", "executed": True, "dry_run": False}
 
@@ -268,9 +277,23 @@ def _replay_deploy(
             "The API key is never stored in the manifest."
         )
 
+    retries = int(overrides.get("retries") or replay_params.get("retries", 3))
+    timeout = int(overrides.get("request_timeout") or replay_params.get("request_timeout", 30))
+    session = get_http_session(retries=retries)
+
+    import inspect
     kwargs = _build_deploy_kwargs(replay_params)
-    dataid = api_create_dataset(**kwargs)
-    api_deploy_call(dataid=dataid, api_key=api_key)
+    create_kwargs = dict(kwargs)
+    if "session" in inspect.signature(api_create_dataset).parameters:
+        create_kwargs["session"] = session
+        create_kwargs["timeout"] = timeout
+    dataid = api_create_dataset(**create_kwargs)
+
+    deploy_kwargs = {"dataid": dataid, "api_key": api_key}
+    if "session" in inspect.signature(api_deploy_call).parameters:
+        deploy_kwargs["session"] = session
+        deploy_kwargs["timeout"] = timeout
+    api_deploy_call(**deploy_kwargs)
     return {"command": "deploy", "executed": True}
 
 
