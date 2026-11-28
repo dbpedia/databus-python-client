@@ -130,12 +130,12 @@ The `download` command retrieves Databus files, versions, artifacts, groups, col
 <a id="cli-deploy"></a>
 ### Deploy
 
-The `deploy` command publishes datasets using distribution arguments, metadata JSON files, or WebDAV/Nextcloud uploads. See the [deploy docs](doc/cli-usage.md#cli-deploy).
+The `deploy` command publishes datasets using distribution arguments, metadata JSON files, or WebDAV/Nextcloud uploads, with configurable HTTP retries (`--max-retries`, `--request-timeout`). See the [deploy docs](doc/cli-usage.md#cli-deploy).
 
 <a id="cli-delete"></a>
 ### Delete
 
-The `delete` command removes Databus versions, artifacts, groups, or collections and provides dry-run and confirmation safeguards. See the [delete docs](doc/cli-usage.md#cli-delete).
+The `delete` command removes Databus versions, artifacts, groups, or collections and provides dry-run, confirmation safeguards, and configurable HTTP retries (`--max-retries`, `--request-timeout`). See the [delete docs](doc/cli-usage.md#cli-delete).
 
 <a id="cli-manifest"></a>
 ### Manifest
