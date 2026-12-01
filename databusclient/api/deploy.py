@@ -183,13 +183,15 @@ def _load_file_stats(url: str) -> Tuple[str, int]:
     information in the CLI or metadata file.
     """
 
-    resp = requests.get(url, timeout=30)
-    if resp.status_code >= 400:
-        raise requests.exceptions.RequestException(response=resp)
-
-    sha256sum = hashlib.sha256(bytes(resp.content)).hexdigest()
-    content_length = len(resp.content)
-    return sha256sum, content_length
+    checksum = hashlib.sha256()
+    content_length = 0
+    with requests.get(url, timeout=30, stream=True) as response:
+        if response.status_code >= 400:
+            raise requests.exceptions.RequestException(response=response)
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            checksum.update(chunk)
+            content_length += len(chunk)
+    return checksum.hexdigest(), content_length
 
 
 def get_file_info(distribution_str: str) -> Tuple[Dict[str, str], str, str, str, int]:
