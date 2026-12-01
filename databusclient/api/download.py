@@ -602,43 +602,42 @@ def _download_file(
     total_size_in_bytes = int(response.headers.get("content-length", 0))
     block_size = 1024  # 1 KiB
 
-    progress_bar = tqdm(total=total_size_in_bytes, unit="iB", unit_scale=True)
-    with open(filename, "wb") as f:
-        for data in response.iter_content(block_size):
-            progress_bar.update(len(data))
-            f.write(data)
-    progress_bar.close()
-
-    # --- 5. Verify download size ---
-    if total_size_in_bytes != 0 and progress_bar.n != total_size_in_bytes:
-        raise IOError("Downloaded size does not match Content-Length header")
-
-    # --- 6. Validate checksum on original downloaded file (BEFORE conversion) ---
+    # Stage on the destination filesystem so an unsuccessful transfer cannot
+    # truncate an existing download and the final replacement is atomic.
     actual_checksum = None
-    if validate_checksum:
-        try:
-            actual_checksum, _ = compute_sha256_and_length(filename)
-        except (OSError, IOError) as e:
-            print(f"WARNING: error computing checksum for {filename}: {e}")
-            actual_checksum = None
+    with tempfile.TemporaryDirectory(dir=dirpath or ".") as staging_dir:
+        staged_file = os.path.join(staging_dir, "download")
+        with (
+            tqdm(total=total_size_in_bytes, unit="iB", unit_scale=True) as progress_bar,
+            open(staged_file, "wb") as output,
+        ):
+            for data in response.iter_content(block_size):
+                output.write(data)
+                progress_bar.update(len(data))
 
-        if expected_checksum is None:
-            print(
-                f"WARNING: no expected checksum available for {filename}; skipping validation"
-            )
-        elif actual_checksum is None:
-            print(
-                f"WARNING: could not compute checksum for {filename}; skipping validation"
-            )
-        else:
-            if actual_checksum.lower() != expected_checksum.lower():
-                try:
-                    os.remove(filename)
-                except OSError:
-                    pass
+        if total_size_in_bytes != 0 and progress_bar.n != total_size_in_bytes:
+            raise IOError("Downloaded size does not match Content-Length header")
+
+        if validate_checksum:
+            try:
+                actual_checksum, _ = compute_sha256_and_length(staged_file)
+            except OSError as e:
+                print(f"WARNING: error computing checksum for {filename}: {e}")
+
+            if expected_checksum is None:
+                print(
+                    f"WARNING: no expected checksum available for {filename}; skipping validation"
+                )
+            elif actual_checksum is None:
+                print(
+                    f"WARNING: could not compute checksum for {filename}; skipping validation"
+                )
+            elif actual_checksum.lower() != expected_checksum.lower():
                 raise IOError(
                     f"Checksum mismatch for {filename}: expected {expected_checksum}, got {actual_checksum}"
                 )
+
+        os.replace(staged_file, filename)
 
     # --- 7. Unified compression/format conversion pass ---
     source_compression = _detect_compression_format(file)

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Interrupted downloads and downloads that fail size or checksum validation preserve any existing destination file.
+
 ### Added
 - Workflow download steps support an optional `user_agent` field.
 - Download `--user-agent` CLI option and `user_agent` Python API argument to override the header on file HEAD and GET requests, including redirects and authentication retries. Download manifests preserve the override for replay.
