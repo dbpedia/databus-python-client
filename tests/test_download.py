@@ -59,6 +59,19 @@ def test_with_query():
     api_download("tmp", DEFAULT_ENDPOINT, [TEST_QUERY])
 
 
+@pytest.mark.parametrize("suffix", ["?download=true", "?format=text/turtle#details"])
+def test_cli_download_uses_url_path_for_local_filename(monkeypatch, tmp_path, suffix):
+    url = f"https://example.org/account/group/artifact/2026/file.ttl{suffix}"
+    data = b"<s> <p> <o> .\n"
+    _mock_download(monkeypatch, {url: data})
+
+    result = CliRunner().invoke(app, ["download", url, "--localdir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output or repr(result.exception)
+    destination = tmp_path / "account" / "group" / "artifact" / "2026" / "file.ttl"
+    assert destination.read_bytes() == data
+
+
 @pytest.mark.skip(
     reason="Live collection download is long-running and flakes on network timeouts"
 )
