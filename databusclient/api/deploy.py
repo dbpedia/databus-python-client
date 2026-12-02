@@ -538,6 +538,9 @@ def deploy_from_metadata(
     apikey : str
         API key for authentication
     """
+    if not metadata:
+        raise DeployError("Cannot deploy a dataset with no distribution metadata.")
+
     distributions = create_distributions_from_metadata(metadata)
 
     dataset = create_dataset(

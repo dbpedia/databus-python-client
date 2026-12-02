@@ -2,7 +2,6 @@
 
 import bz2
 
-import pytest
 import requests
 from click.testing import CliRunner
 
@@ -59,14 +58,33 @@ def test_with_query():
     api_download("tmp", DEFAULT_ENDPOINT, [TEST_QUERY])
 
 
-@pytest.mark.skip(
-    reason="Live collection download is long-running and flakes on network timeouts"
-)
-@pytest.mark.skip(
-    reason="Integration test: requires live databus.dbpedia.org connection"
-)
-def test_with_collection():
-    api_download("tmp", DEFAULT_ENDPOINT, [TEST_COLLECTION])
+def test_with_collection(monkeypatch, tmp_path):
+    """Collection routing is exercised with mocked SPARQL and file downloads."""
+    import databusclient.api.download as dl
+
+    query = "SELECT ?file WHERE { ?file ?p ?o }"
+    urls = {"https://files.example/a.ttl", "https://files.example/b.ttl"}
+    captured = {}
+
+    monkeypatch.setattr(
+        dl, "_get_sparql_query_of_collection", lambda uri, **kwargs: query
+    )
+    monkeypatch.setattr(
+        dl,
+        "_get_file_download_urls_from_sparql_query",
+        lambda endpoint, actual_query, **kwargs: urls,
+    )
+
+    def fake_download_files(file_urls, local_dir, **kwargs):
+        captured["file_urls"] = file_urls
+        captured["local_dir"] = local_dir
+
+    monkeypatch.setattr(dl, "_download_files", fake_download_files)
+
+    api_download(str(tmp_path), DEFAULT_ENDPOINT, [TEST_COLLECTION])
+
+    assert set(captured["file_urls"]) == urls
+    assert captured["local_dir"] == str(tmp_path)
 
 
 def test_404_records_failed_manifest_entry(monkeypatch):
