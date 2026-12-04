@@ -24,10 +24,17 @@ def _derive_status(manifest: Dict[str, Any]) -> str:
       operation itself did not raise.
     - "completed" otherwise.
     """
+    result = manifest.get("dbus:executionResult", {})
+    explicit_status = result.get("dbus:status")
+    if explicit_status in ("partial", "failed"):
+        return explicit_status
+
     if manifest.get("dbus:operationError"):
         return "failed"
 
-    result = manifest.get("dbus:executionResult", {})
+    if explicit_status:
+        return explicit_status
+
     if result.get("dbus:failed", 0) > 0:
         return "completed with errors"
 

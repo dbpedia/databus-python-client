@@ -1387,13 +1387,19 @@ def _download_group(
 
     all_urls: List[str] = []
     all_checksums: dict = {}
-    for artifact_uri in artifacts:
-        print(f"Download artifact: {artifact_uri}")
-        urls, checksums = _collect_artifact_files(
-            artifact_uri, all_versions=all_versions, databus_key=databus_key
-        )
-        all_urls.extend(urls)
-        all_checksums.update(checksums)
+    try:
+        for artifact_uri in artifacts:
+            print(f"Download artifact: {artifact_uri}")
+            urls, checksums = _collect_artifact_files(
+                artifact_uri, all_versions=all_versions, databus_key=databus_key
+            )
+            all_urls.extend(urls)
+            all_checksums.update(checksums)
+    except Exception:
+        if manifest_context is not None:
+            for url in all_urls:
+                manifest_context.record_file_not_attempted(url)
+        raise
 
     _download_files(
         all_urls,
@@ -1489,7 +1495,8 @@ def download(
                     the versioned databus-python-client default.
     """
     _validate_graph_mode(graph_mode)
-    for databusURI in databusURIs:
+    databusURIs = list(databusURIs)
+    for idx, databusURI in enumerate(databusURIs):
         host, account, group, artifact, version, file = get_databus_id_parts_from_file_url(databusURI)
 
         # Determine endpoint per-URI if not explicitly provided
@@ -1552,6 +1559,8 @@ def download(
                 except Exception as e:
                     if manifest_context is not None:
                         manifest_context.record_file_error(databusURI, e)
+                        for remaining_uri in databusURIs[idx + 1:]:
+                            manifest_context.record_file_not_attempted(remaining_uri)
                     raise
 
             elif version is not None:

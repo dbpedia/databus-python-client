@@ -115,3 +115,85 @@ def test_engine_adds_synthetic_entry_when_step_recorded_nothing():
     r = ManifestWriter.build_manifest_dict(engine.manifest_context)["dbus:executionResult"]
     assert r["dbus:totalFiles"] == 1
     assert r["dbus:failed"] == 1
+
+
+def test_format_summary_uses_explicit_status():
+    partial_manifest = {
+        "dbus:operationError": {"dbus:errorType": "Timeout", "dbus:errorMessage": "Read timed out"},
+        "dbus:executionResult": {
+            "dbus:succeeded": 2,
+            "dbus:failed": 1,
+            "dbus:notAttempted": 1,
+            "dbus:status": "partial",
+        },
+    }
+    assert "Status   : partial" in format_summary(partial_manifest)
+
+    failed_manifest = {
+        "dbus:executionResult": {
+            "dbus:succeeded": 0,
+            "dbus:failed": 1,
+            "dbus:notAttempted": 2,
+            "dbus:status": "failed",
+        },
+    }
+    assert "Status   : failed" in format_summary(failed_manifest)
+
+
+def test_download_group_retains_collected_urls_on_metadata_error(monkeypatch):
+    from databusclient.api.download import _download_group
+
+    monkeypatch.setattr(
+        "databusclient.api.download.fetch_databus_jsonld",
+        lambda uri, **kw: "{}",
+    )
+    monkeypatch.setattr(
+        "databusclient.api.download._get_databus_artifacts_of_group",
+        lambda json_str: ["https://example.org/g/a1", "https://example.org/g/a2"],
+    )
+
+    def fake_collect(artifact_uri, **kw):
+        if artifact_uri.endswith("/a1"):
+            return (["https://example.org/f1.ttl", "https://example.org/f2.ttl"], {})
+        raise requests.exceptions.Timeout("metadata timeout")
+
+    monkeypatch.setattr("databusclient.api.download._collect_artifact_files", fake_collect)
+
+    ctx = ManifestContext(command="download")
+    try:
+        _download_group("https://example.org/g", "/tmp", manifest_context=ctx)
+    except requests.exceptions.Timeout:
+        pass
+
+    r = ManifestWriter.build_manifest_dict(ctx)["dbus:executionResult"]
+    assert r["dbus:totalFiles"] == 2
+    assert r["dbus:notAttempted"] == 2
+
+
+def test_top_level_download_records_remaining_file_uris(monkeypatch):
+    from databusclient.api.download import download
+
+    def fake_download_file(*args, **kw):
+        raise requests.exceptions.Timeout("timed out")
+
+    monkeypatch.setattr("databusclient.api.download._download_file", fake_download_file)
+
+    ctx = ManifestContext(command="download")
+    try:
+        download(
+            localDir="/tmp",
+            endpoint="https://example.org",
+            databusURIs=[
+                "https://example.org/u/g/a/v/file1.ttl",
+                "https://example.org/u/g/a/v/file2.ttl",
+                "https://example.org/u/g/a/v/file3.ttl",
+            ],
+            manifest_context=ctx,
+        )
+    except requests.exceptions.Timeout:
+        pass
+
+    r = ManifestWriter.build_manifest_dict(ctx)["dbus:executionResult"]
+    assert r["dbus:totalFiles"] == 3
+    assert r["dbus:failed"] == 1
+    assert r["dbus:notAttempted"] == 2
