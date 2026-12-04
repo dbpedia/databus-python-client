@@ -64,7 +64,11 @@ def format_summary(manifest: Dict[str, Any]) -> str:
     result = manifest.get("dbus:executionResult", {})
     succeeded = result.get("dbus:succeeded", 0)
     failed = result.get("dbus:failed", 0)
-    lines.append(f"Files    : {succeeded} succeeded \u00b7 {failed} failed")
+    not_attempted = result.get("dbus:notAttempted", 0)
+    files_line = f"Files    : {succeeded} succeeded \u00b7 {failed} failed"
+    if not_attempted:
+        files_line += f" \u00b7 {not_attempted} not attempted"
+    lines.append(files_line)
 
     total_bytes = result.get("dbus:totalBytes", 0)
     if command == "download" and total_bytes:
