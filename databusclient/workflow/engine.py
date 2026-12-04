@@ -144,12 +144,16 @@ class WorkflowEngine:
             return
         self.manifest_context.merge_from(step_manifest_ctx, step_name=step_name)
         if error is not None:
-            self.manifest_context.record_file(
-                url="(no file-level detail -- step failed before producing one)",
-                status="failed",
-                error_message=str(error),
+            has_failed = any(
+                f.get("status") == "failed" for f in step_manifest_ctx.files
             )
-            self.manifest_context.files[-1]["step"] = step_name
+            if not has_failed:
+                self.manifest_context.record_file(
+                    url="(no file-level detail — step failed before producing one)",
+                    status="failed",
+                    error_message=str(error),
+                )
+                self.manifest_context.files[-1]["step"] = step_name
 
     def _run_with_retry(self, name: str, step: Any, step_config: Dict[str, Any]) -> StepResult:
         retry_config = step_config["retry"]
