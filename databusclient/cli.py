@@ -9,7 +9,12 @@ import requests
 from databusclient import __version__
 import databusclient.api.deploy as api_deploy
 from databusclient.api.delete import delete as api_delete
-from databusclient.api.download import DownloadAuthError, download as api_download, format_download_connection_error
+from databusclient.api.download import (
+    DEFAULT_MAX_RETRIES,
+    DownloadAuthError,
+    download as api_download,
+    format_download_connection_error,
+)
 from databusclient.manifest.context import ManifestContext
 from databusclient.manifest.writer import ManifestWriter
 from databusclient.manifest.replay import ManifestReplayError, replay_manifest, load_manifest
@@ -328,6 +333,14 @@ def deploy(
     "--user-agent",
     help="Override the HTTP User-Agent header for file download requests.",
 )
+@click.option(
+    "--max-retries",
+    "max_retries",
+    type=click.IntRange(min=0),
+    default=DEFAULT_MAX_RETRIES,
+    show_default=True,
+    help="Maximum number of retry attempts for transient download failures (0 to disable).",
+)
 def download(
     databusuris: List[str],
     localdir,
@@ -345,6 +358,7 @@ def download(
     validate_checksum,
     manifest_path,
     user_agent,
+    max_retries,
 ):
     """
     Download datasets from databus, optionally using vault access if vault options are provided.
@@ -375,6 +389,7 @@ def download(
             "all_versions": all_versions,
             "validate_checksum": validate_checksum,
             "user_agent": user_agent,
+            "max_retries": max_retries,
             "authurl": authurl,
             "clientid": clientid,
         })
@@ -395,6 +410,7 @@ def download(
             graph_mode=graph_mode,
             validate_checksum=validate_checksum,
             user_agent=user_agent,
+            max_retries=max_retries,
             manifest_context=manifest_context,
         )
     except DownloadAuthError as e:

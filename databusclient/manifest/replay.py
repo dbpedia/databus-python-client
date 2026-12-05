@@ -1,7 +1,10 @@
 from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
-from databusclient.api.download import download as api_download
+from databusclient.api.download import (
+    DEFAULT_MAX_RETRIES,
+    download as api_download,
+)
 from databusclient.api.delete import delete as api_delete
 from databusclient.api.deploy import (
     create_dataset as api_create_dataset,
@@ -81,6 +84,11 @@ def _build_download_kwargs(
         "base_uri": replay_params.get("base_uri"),
         "graph_mode": replay_params.get("graph_mode"),
         "user_agent": replay_params.get("user_agent"),
+        "max_retries": (
+            DEFAULT_MAX_RETRIES
+            if replay_params.get("max_retries") is None
+            else replay_params.get("max_retries")
+        ),
         "validate_checksum": bool(replay_params.get("validate_checksum", False)),
         "manifest_context": None,
     }
