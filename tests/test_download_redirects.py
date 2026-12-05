@@ -33,6 +33,11 @@ def test_download_resolves_redirect_location(tmp_path, location, expected_path):
 
         def do_GET(self):
             requested_paths.append(self.path)
+            if self.path == "/entry/file.ttl":
+                self.send_response(302)
+                self.send_header("Location", redirect_location)
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
@@ -53,5 +58,64 @@ def test_download_resolves_redirect_location(tmp_path, location, expected_path):
             server.shutdown()
             thread.join()
 
-    assert requested_paths == [expected_path]
+    # The GET starts at the Databus file URL, so Databus counts the download (#135).
+    assert requested_paths == ["/entry/file.ttl", expected_path]
+    assert (tmp_path / "file.ttl").read_bytes() == content
+
+
+@pytest.mark.parametrize("protected_host", ["databus", "source"])
+def test_api_key_is_sent_only_to_the_host_that_requires_it(tmp_path, protected_host):
+    """127.0.0.1 plays the Databus and localhost the source server: two hostnames."""
+    content = b"<urn:s> <urn:p> <urn:o> .\n"
+    gets = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _route(self, send_body):
+            on_databus = self.headers["Host"].startswith("127.0.0.1")
+            protected = on_databus == (protected_host == "databus")
+            key = self.headers.get("X-API-KEY")
+            if send_body:
+                gets.append((on_databus, key))
+            if on_databus and protected_host == "source":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{port}/file.ttl")
+                self.end_headers()
+            elif protected and key != "secret":
+                self.send_response(401)
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(content)
+
+        def do_HEAD(self):
+            self._route(send_body=False)
+
+        def do_GET(self):
+            self._route(send_body=True)
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        port = server.server_port
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            _download_file(
+                f"http://127.0.0.1:{port}/file.ttl",
+                localDir=str(tmp_path),
+                databus_key="secret",
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+    if protected_host == "databus":
+        assert gets == [(True, "secret")]
+    else:
+        # Databus sees the GET (and counts it) without the key; only the source gets it.
+        assert gets == [(True, None), (False, "secret")]
     assert (tmp_path / "file.ttl").read_bytes() == content
