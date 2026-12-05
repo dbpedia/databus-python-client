@@ -119,3 +119,55 @@ def test_api_key_is_sent_only_to_the_host_that_requires_it(tmp_path, protected_h
         # Databus sees the GET (and counts it) without the key; only the source gets it.
         assert gets == [(True, None), (False, "secret")]
     assert (tmp_path / "file.ttl").read_bytes() == content
+
+
+def test_cookie_set_by_a_redirect_is_sent_on_the_next_hop(tmp_path):
+    """The source sets a session cookie on a redirect and requires it for the file."""
+    content = b"<urn:s> <urn:p> <urn:o> .\n"
+    gets = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _route(self, send_body):
+            on_databus = self.headers["Host"].startswith("127.0.0.1")
+            if send_body:
+                gets.append((on_databus, self.path))
+            if on_databus:
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{port}/start")
+                self.end_headers()
+            elif self.path == "/start":
+                self.send_response(302)
+                self.send_header("Set-Cookie", "session=ok; Path=/")
+                self.send_header("Location", "/file.ttl")
+                self.end_headers()
+            elif self.headers.get("Cookie") != "session=ok":
+                self.send_response(401)
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(content)
+
+        def do_HEAD(self):
+            self._route(send_body=False)
+
+        def do_GET(self):
+            self._route(send_body=True)
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        port = server.server_port
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            _download_file(f"http://127.0.0.1:{port}/file.ttl", localDir=str(tmp_path))
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert gets == [(True, "/file.ttl"), (False, "/start"), (False, "/file.ttl")]
+    assert (tmp_path / "file.ttl").read_bytes() == content

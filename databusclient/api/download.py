@@ -7,6 +7,7 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
+from http.cookiejar import CookieJar
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -439,16 +440,27 @@ def _get_with_scoped_credentials(url, headers, credentials, credential_host):
     counts file GET requests, not HEAD requests). Redirects are followed here
     rather than by requests because requests drops ``Authorization`` on a
     cross-host redirect but forwards custom headers such as ``X-API-KEY``.
+    Cookies set on one hop are sent on later hops, as automatic redirects would;
+    the jar sends each cookie only to the domain that set it.
 
     Returns the final response and its URL.
     """
+    cookies = requests.cookies.RequestsCookieJar()
     for _ in range(_MAX_REDIRECTS + 1):
         hop_headers = dict(headers)
         if credentials and urlparse(url).hostname == credential_host:
             hop_headers.update(credentials)
         response = requests.get(
-            url, headers=hop_headers, stream=True, allow_redirects=False, timeout=30
+            url,
+            headers=hop_headers,
+            cookies=cookies,
+            stream=True,
+            allow_redirects=False,
+            timeout=30,
         )
+        hop_cookies = getattr(response, "cookies", None)
+        if isinstance(hop_cookies, CookieJar):
+            cookies.update(hop_cookies)
         location = response.headers.get("Location")
         if response.status_code not in _REDIRECT_STATUSES or not location:
             return response, url
