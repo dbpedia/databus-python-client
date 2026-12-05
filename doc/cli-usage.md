@@ -43,7 +43,7 @@ databusclient download $DOWNLOADTARGET
 - `--user-agent`
   - Overrides the HTTP User-Agent header for file download requests. Default: `databus-python-client/<version> (https://github.com/dbpedia/databus-python-client)`. Example: `--user-agent "DatabusDownloadBot/1.0 (mailto:you@example.org)"`.
 - `--max-retries`
-  - Maximum number of retry attempts for transient download failures (connection timeouts, network errors, and temporary HTTP 408, 429, 500, 502, 503, and 504 errors) using exponential backoff. Default: `3`. Use `0` to disable retries.
+  - Maximum number of retry attempts for transient download failures (connection timeouts, network errors, and temporary HTTP 408, 429, 500, 502, 503, and 504 errors) using exponential backoff (a valid `Retry-After` header overrides backoff; both delays are capped at 60 seconds). Default: `3`. Use `0` to disable retries.
 
 **Help and further information on download command:**
 ```bash
