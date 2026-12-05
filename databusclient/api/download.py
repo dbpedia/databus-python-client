@@ -540,7 +540,7 @@ def _download_file(
 
     for attempt in range(max_retries + 1):
         try:
-            _download_file_once(
+            completed = _download_file_once(
                 url=url,
                 localDir=localDir,
                 vault_token_file=vault_token_file,
@@ -557,7 +557,7 @@ def _download_file(
                 manifest_context=manifest_context,
                 user_agent=user_agent,
             )
-            if attempt > 0:
+            if attempt > 0 and completed:
                 print(
                     f"Download succeeded for {url} on retry {attempt}/{max_retries}."
                 )
@@ -752,7 +752,7 @@ def _download_file_once(
                         status="failed",
                         error_message="404 Not Found",
                     )
-                return
+                return False
             else:
                 raise e
 
@@ -761,15 +761,18 @@ def _download_file_once(
         block_size = 1024  # 1 KiB
 
         progress_bar = tqdm(total=total_size_in_bytes, unit="iB", unit_scale=True)
+        file_opened = False
         try:
             with open(filename, "wb") as f:
+                file_opened = True
                 for data in response.iter_content(block_size):
                     progress_bar.update(len(data))
                     f.write(data)
         except BaseException:
-            with contextlib.suppress(OSError):
-                if os.path.exists(filename):
-                    os.remove(filename)
+            if file_opened:
+                with contextlib.suppress(OSError):
+                    if os.path.exists(filename):
+                        os.remove(filename)
             raise
         finally:
             progress_bar.close()
@@ -833,7 +836,7 @@ def _download_file_once(
                 size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                 downloaded_at=datetime.now(timezone.utc).isoformat(),
             )
-        return
+        return True
 
     temp_paths: list[str] = []
     try:
@@ -876,7 +879,7 @@ def _download_file_once(
                     size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                     downloaded_at=datetime.now(timezone.utc).isoformat(),
                 )
-            return
+            return True
 
         # Early exit: if format conversion is requested but input format
         # already matches target format, skip decompression and conversion
@@ -905,7 +908,7 @@ def _download_file_once(
                         size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                         downloaded_at=datetime.now(timezone.utc).isoformat(),
                     )
-                return
+                return True
 
         # Determine input for format conversion.
         # If source is compressed, decompress once to a safe temporary file.
@@ -978,7 +981,7 @@ def _download_file_once(
                     size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                     downloaded_at=datetime.now(timezone.utc).isoformat(),
                 )
-            return
+            return True
 
         # Standard single-output-file path (Layer 2, and the remaining
         # Layer 3 directions: Triple<->Quad, Triple<->TSD, Quad->TSD).
@@ -1051,6 +1054,7 @@ def _download_file_once(
             downloaded_at=datetime.now(timezone.utc).isoformat(),
         )
 
+    return True
 
 def _download_files(
     urls: List[str],

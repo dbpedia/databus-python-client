@@ -697,3 +697,43 @@ def test_vault_auth_retry_sends_authorization_and_closes_401_response(
     assert r_503.closed
     assert r_401_2.closed
     assert r_200.closed
+
+
+def test_open_permission_error_preserves_existing_file(monkeypatch, tmp_path):
+    import builtins
+
+    existing = tmp_path / "data.ttl"
+    existing.write_bytes(b"original-content")
+
+    _stub_sleep(monkeypatch)
+    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
+    monkeypatch.setattr("requests.get", lambda *a, **k: FakeResponse(content=b"new"))
+
+    real_open = builtins.open
+
+    def fail_open(path, mode="r", *args, **kwargs):
+        if str(path) == str(existing) and "w" in mode:
+            raise PermissionError("read-only file")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fail_open)
+
+    with pytest.raises(PermissionError):
+        dl._download_file("https://example.org/data.ttl", localDir=str(tmp_path), max_retries=1)
+
+    assert existing.exists()
+    assert existing.read_bytes() == b"original-content"
+
+
+def test_retry_ending_in_404_does_not_log_download_succeeded(monkeypatch, tmp_path, capsys):
+    _stub_sleep(monkeypatch)
+    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
+    seq = iter([FakeResponse(status_code=503), FakeResponse(status_code=404)])
+    monkeypatch.setattr("requests.get", lambda *a, **k: next(seq))
+
+    dl._download_file("https://example.org/missing.ttl", localDir=str(tmp_path), max_retries=2)
+
+    out = capsys.readouterr().out
+    assert "404" in out
+    assert "Download succeeded" not in out
+    assert not (tmp_path / "missing.ttl").exists()
