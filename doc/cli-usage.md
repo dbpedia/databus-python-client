@@ -42,6 +42,8 @@ databusclient download $DOWNLOADTARGET
   - Validates the checksums of downloaded files against the checksums provided by the Databus. If a checksum does not match, an error is raised and the file is deleted.
 - `--user-agent`
   - Overrides the HTTP User-Agent header for file download requests. Default: `databus-python-client/<version> (https://github.com/dbpedia/databus-python-client)`. Example: `--user-agent "DatabusDownloadBot/1.0 (mailto:you@example.org)"`.
+- `--max-retries`
+  - Maximum number of retry attempts for transient download failures (connection timeouts, network errors, and temporary HTTP 408/429/5xx errors) using exponential backoff. Default: `3`. Use `0` to disable retries.
 
 **Help and further information on download command:**
 ```bash
