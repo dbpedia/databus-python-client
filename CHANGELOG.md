@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - File downloads now identify as `databus-python-client/<version> (https://github.com/dbpedia/databus-python-client)` instead of the Requests library default.
 
+### Fixed
+- File downloads now send their GET request to the Databus file URL and follow its redirect, so Databus counts each download. A `--databus-key` is sent only to the host that requires it, not to other hosts in the redirect chain.
+
 ## [0.15] - 2025-12-31
 
 ### Added

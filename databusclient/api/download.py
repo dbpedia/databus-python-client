@@ -7,6 +7,7 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
+from http.cookiejar import CookieJar
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -427,6 +428,49 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
     return checksums
 
 
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 10
+
+
+def _get_with_scoped_credentials(url, headers, credentials, credential_host):
+    """GET ``url``, following redirects so credentials reach only ``credential_host``.
+
+    The request starts at ``url`` itself, so a Databus file URL registers the
+    download before redirecting to the server that stores the file (Databus
+    counts file GET requests, not HEAD requests). Redirects are followed here
+    rather than by requests because requests drops ``Authorization`` on a
+    cross-host redirect but forwards custom headers such as ``X-API-KEY``.
+    Cookies set on one hop are sent on later hops, as automatic redirects would;
+    the jar sends each cookie only to the domain that set it.
+
+    Returns the final response and its URL.
+    """
+    cookies = requests.cookies.RequestsCookieJar()
+    for _ in range(_MAX_REDIRECTS + 1):
+        hop_headers = dict(headers)
+        if credentials and urlparse(url).hostname == credential_host:
+            hop_headers.update(credentials)
+        response = requests.get(
+            url,
+            headers=hop_headers,
+            cookies=cookies,
+            stream=True,
+            allow_redirects=False,
+            timeout=30,
+        )
+        hop_cookies = getattr(response, "cookies", None)
+        if isinstance(hop_cookies, CookieJar):
+            cookies.update(hop_cookies)
+        location = response.headers.get("Location")
+        if response.status_code not in _REDIRECT_STATUSES or not location:
+            return response, url
+        response.close()
+        url = urljoin(url, location)
+    raise requests.exceptions.TooManyRedirects(
+        f"Exceeded {_MAX_REDIRECTS} redirects while downloading {url}"
+    )
+
+
 def _download_file(
     url,
     localDir,
@@ -480,6 +524,8 @@ def _download_file(
 
     # --- 1. Get redirect URL by requesting HEAD ---
     headers = {"User-Agent": DEFAULT_USER_AGENT if user_agent is None else user_agent}
+    # Credentials go only to the download host found below, never to other hops.
+    credentials = {}
 
     # --- 1a. public databus ---
     response = requests.head(url, headers=headers, timeout=30, allow_redirects=False)
@@ -518,16 +564,18 @@ def _download_file(
                 raise DownloadAuthError(
                     "Databus API key not given for protected download"
                 )
-            headers["X-API-KEY"] = databus_key
-            response = requests.head(url, headers=headers, timeout=30)
+            credentials["X-API-KEY"] = databus_key
+            response = requests.head(
+                url, headers={**headers, **credentials}, timeout=30
+            )
 
-    # --- 2. Try direct GET to redirected URL ---
+    # --- 2. GET from the original URL so Databus counts the download ---
+    # Databus redirects the GET to the file's source server; the HEAD requests
+    # above only located that server and are not counted.
     headers["Accept-Encoding"] = (
         "identity"  # disable gzip to get correct content-length
     )
-    response = requests.get(
-        url, headers=headers, stream=True, allow_redirects=True, timeout=30
-    )
+    response, _ = _get_with_scoped_credentials(source_url, headers, credentials, host)
     www = response.headers.get(
         "WWW-Authenticate", ""
     )  # Check if authentication is required
