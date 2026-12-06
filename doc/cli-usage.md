@@ -39,9 +39,12 @@ databusclient download $DOWNLOADTARGET
 - `--base-uri`
   - Required when converting CSV/TSV to RDF triples. Used as the base for constructing subject URIs from CSV row identifiers. Example: `--format ntriples --base-uri https://example.org/data/`.
 - `--validate-checksum`
-  - Validates the checksums of downloaded files against the checksums provided by the Databus. If a checksum does not match, an error is raised and the file is deleted.
+  - Validates the checksums of downloaded files against the checksums provided by the Databus. If a checksum does not match, an error is raised, the downloaded data is discarded, and an existing file at the destination is left unchanged.
 - `--user-agent`
   - Overrides the HTTP User-Agent header for file download requests. Default: `databus-python-client/<version> (https://github.com/dbpedia/databus-python-client)`. Example: `--user-agent "DatabusDownloadBot/1.0 (mailto:you@example.org)"`.
+- `--max-retries`
+  - Maximum number of retry attempts for transient download failures (connection timeouts, network errors, and temporary HTTP 408, 429, 500, 502, 503, and 504 errors) using exponential backoff (a valid `Retry-After` header overrides backoff; both delays are capped at 60 seconds). Default: `3`. Use `0` to disable retries.
+  - Interrupted downloads resume: data is staged in a hidden `.databus-partial/` folder inside the target directory and moved into place only when it is complete (and, with `--validate-checksum`, verified). A retry, or a later run with the same target directory, continues from the bytes already on disk with an HTTP `Range` request. Resuming needs a validator from the server: a strong `ETag` or a `Last-Modified` header. A weak ETag alone (`W/"..."`) is not enough. Without a usable validator, or if the file changed on the server, the server does not support ranges, or the download is redirected to a different location, the download starts from the beginning.
 
 **Help and further information on download command:**
 ```bash
