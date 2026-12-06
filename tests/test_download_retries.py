@@ -712,7 +712,8 @@ def test_open_permission_error_preserves_existing_file(monkeypatch, tmp_path):
     real_open = builtins.open
 
     def fail_open(path, mode="r", *args, **kwargs):
-        if str(path) == str(existing) and "w" in mode:
+        # Data is written to <file>.part first, so that is where opening fails
+        if str(path) == str(existing) + ".part" and "w" in mode:
             raise PermissionError("read-only file")
         return real_open(path, mode, *args, **kwargs)
 

@@ -44,6 +44,7 @@ databusclient download $DOWNLOADTARGET
   - Overrides the HTTP User-Agent header for file download requests. Default: `databus-python-client/<version> (https://github.com/dbpedia/databus-python-client)`. Example: `--user-agent "DatabusDownloadBot/1.0 (mailto:you@example.org)"`.
 - `--max-retries`
   - Maximum number of retry attempts for transient download failures (connection timeouts, network errors, and temporary HTTP 408, 429, 500, 502, 503, and 504 errors) using exponential backoff (a valid `Retry-After` header overrides backoff; both delays are capped at 60 seconds). Default: `3`. Use `0` to disable retries.
+  - Interrupted downloads resume: data is written to `<file>.part` and renamed when complete. A retry, or a later run with the same target directory, continues from the bytes already on disk with an HTTP `Range` request. This needs the server to send an `ETag` or `Last-Modified` header; if the file changed on the server, or the server does not support ranges, the download starts from the beginning.
 
 **Help and further information on download command:**
 ```bash
