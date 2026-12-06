@@ -11,8 +11,10 @@ URL = "https://example.org/data.ttl"
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, chunks=(b"helloworld",), headers=None):
+    def __init__(self, status_code=200, chunks=(b"helloworld",), headers=None, url=None):
         self.status_code = status_code
+        if url is not None:
+            self.url = url
         self._chunks = chunks
         self.headers = dict(headers or {})
         self.closed = False
@@ -65,13 +67,21 @@ def _serve(monkeypatch, *responses):
     return sent
 
 
-def _leave_partial(tmp_path, data=b"hello", url=URL, validator='"abc"'):
-    (tmp_path / "data.ttl.part").write_bytes(data)
-    (tmp_path / "data.ttl.part.json").write_text(json.dumps({"url": url, "validator": validator}))
+STAGING = dl.PARTIAL_DIR
+
+
+def _leave_partial(tmp_path, data=b"hello", url=URL, validator='"abc"', final_url=None):
+    staging = tmp_path / STAGING
+    staging.mkdir(exist_ok=True)
+    (staging / "data.ttl").write_bytes(data)
+    meta = {"url": url, "validator": validator}
+    if final_url is not None:
+        meta["final_url"] = final_url
+    (staging / "data.ttl.json").write_text(json.dumps(meta))
 
 
 def _no_partial_files(tmp_path):
-    return not (tmp_path / "data.ttl.part").exists() and not (tmp_path / "data.ttl.part.json").exists()
+    return not (tmp_path / STAGING).exists()
 
 
 def test_retry_resumes_an_interrupted_download_with_a_range_request(monkeypatch, tmp_path):
@@ -120,7 +130,7 @@ def test_unexpected_content_range_drops_the_partial_file(monkeypatch, tmp_path):
     _leave_partial(tmp_path)
     sent = _serve(monkeypatch, _partial(3, b"loworld"), _full())
 
-    dl._download_file(URL, localDir=str(tmp_path), max_retries=1)
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
 
     assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
     assert sent == [("bytes=5-", '"abc"'), (None, None)]
@@ -165,8 +175,12 @@ def test_interruption_with_retries_exhausted_keeps_the_partial_file(monkeypatch,
     with pytest.raises(requests.exceptions.ChunkedEncodingError):
         dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
 
-    assert (tmp_path / "data.ttl.part").read_bytes() == b"hello"
-    assert json.loads((tmp_path / "data.ttl.part.json").read_text()) == {"url": URL, "validator": '"abc"'}
+    assert (tmp_path / STAGING / "data.ttl").read_bytes() == b"hello"
+    assert json.loads((tmp_path / STAGING / "data.ttl.json").read_text()) == {
+        "url": URL,
+        "final_url": URL,
+        "validator": '"abc"',
+    }
     assert not (tmp_path / "data.ttl").exists()
 
 
@@ -194,3 +208,90 @@ def test_checksum_mismatch_after_resume_removes_the_file(monkeypatch, tmp_path):
 
     assert not (tmp_path / "data.ttl").exists()
     assert _no_partial_files(tmp_path)
+
+
+def test_range_with_unknown_total_restarts_without_a_range(monkeypatch, tmp_path):
+    # "bytes 5-7/*" does not show that byte 7 is the last one, so the file could be short.
+    _leave_partial(tmp_path)
+    unknown_total = FakeResponse(206, (b"wor",), {"content-length": "3", "Content-Range": "bytes 5-7/*"})
+    sent = _serve(monkeypatch, unknown_total, _full())
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert sent == [("bytes=5-", '"abc"'), (None, None)]
+    assert _no_partial_files(tmp_path)
+
+
+def test_range_that_stops_before_the_end_restarts_without_a_range(monkeypatch, tmp_path):
+    _leave_partial(tmp_path)
+    short = FakeResponse(206, (b"wor",), {"content-length": "3", "Content-Range": "bytes 5-7/10"})
+    sent = _serve(monkeypatch, short, _full())
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert sent == [("bytes=5-", '"abc"'), (None, None)]
+
+
+def test_partial_response_to_a_full_request_is_rejected(monkeypatch, tmp_path):
+    # Without Range, a 206 carries only part of the file; it must not be saved as the file.
+    unsolicited = _partial(5, b"world")
+    _serve(monkeypatch, unsolicited)
+
+    with pytest.raises(IOError, match="partial response"):
+        dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert not (tmp_path / "data.ttl").exists()
+    assert _no_partial_files(tmp_path)
+
+
+def test_resume_from_a_different_final_url_restarts(monkeypatch, tmp_path):
+    # The same strong ETag on another mirror does not prove the bytes are the same file.
+    _leave_partial(tmp_path, final_url="https://mirror-a.example.org/data.ttl")
+    from_b = FakeResponse(
+        206,
+        (b"world",),
+        {"content-length": "5", "Content-Range": "bytes 5-9/10"},
+        url="https://mirror-b.example.org/data.ttl",
+    )
+    sent = _serve(monkeypatch, from_b, _full(b"HELLOWORLD"))
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"HELLOWORLD"
+    assert sent == [("bytes=5-", '"abc"'), (None, None)]
+
+
+def test_checksum_mismatch_keeps_an_existing_destination_file(monkeypatch, tmp_path):
+    (tmp_path / "data.ttl").write_bytes(b"previous version")
+    _serve(monkeypatch, _full(b"corrupted!"))
+    expected = hashlib.sha256(b"helloworld").hexdigest()
+
+    with pytest.raises(IOError, match="Checksum mismatch"):
+        dl._download_file(
+            URL, localDir=str(tmp_path), max_retries=0, validate_checksum=True, expected_checksum=expected
+        )
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"previous version"
+    assert _no_partial_files(tmp_path)
+
+
+def test_dataset_file_named_like_a_staging_file_is_not_touched(monkeypatch, tmp_path):
+    # A dataset may contain both data.ttl and data.ttl.part; downloading one must not delete the other.
+    (tmp_path / "data.ttl.part").write_bytes(b"a real dataset file")
+    _serve(monkeypatch, _full())
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert (tmp_path / "data.ttl.part").read_bytes() == b"a real dataset file"
+
+
+def test_workflow_outputs_exclude_unfinished_downloads(tmp_path):
+    from databusclient.workflow.steps import DownloadStep
+
+    _leave_partial(tmp_path)
+    (tmp_path / "done.ttl").write_bytes(b"x")
+
+    assert DownloadStep._collect_output_files(str(tmp_path)) == [str(tmp_path / "done.ttl")]

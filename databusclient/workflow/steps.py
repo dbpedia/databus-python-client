@@ -18,7 +18,7 @@ from databusclient.api.deploy import (
     deploy as api_deploy_call,
     deploy_from_metadata,
 )
-from databusclient.api.download import download as api_download
+from databusclient.api.download import PARTIAL_DIR, download as api_download
 from databusclient.extensions import webdav
 from databusclient.manifest.context import ManifestContext
 
@@ -107,12 +107,16 @@ class DownloadStep:
         """
         if not os.path.isdir(local_dir):
             return []
-        return sorted(
-            os.path.join(root, filename)
-            for root, _dirs, filenames in os.walk(local_dir)
-            for filename in filenames
-            if not filename.endswith(".graph") # skip .graph files, which are not part of the actual download
-        )
+        files = []
+        for root, dirs, filenames in os.walk(local_dir):
+            # Unfinished downloads are staged in PARTIAL_DIR and are not outputs.
+            dirs[:] = [d for d in dirs if d != PARTIAL_DIR]
+            files.extend(
+                os.path.join(root, filename)
+                for filename in filenames
+                if not filename.endswith(".graph") # skip .graph files, which are not part of the actual download
+            )
+        return sorted(files)
 
 
 class DeployStep:

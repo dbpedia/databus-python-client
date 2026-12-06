@@ -440,8 +440,18 @@ class _TruncatedDownloadError(IOError):
     """Raised when the number of downloaded bytes does not match Content-Length."""
 
 
-PARTIAL_SUFFIX = ".part"
-PARTIAL_META_SUFFIX = ".part.json"
+PARTIAL_DIR = ".databus-partial"
+
+
+def _partial_paths(filename: str) -> tuple[str, str]:
+    """Return the staging path for `filename` and its resume metadata path.
+
+    Staging files live in a hidden subdirectory, so they never clash with a real
+    file of the dataset (for example one that is itself named `data.ttl.part`).
+    """
+    directory, name = os.path.split(filename)
+    part_path = os.path.join(directory, PARTIAL_DIR, name)
+    return part_path, part_path + ".json"
 
 
 def _resume_validator(headers) -> str | None:
@@ -461,17 +471,23 @@ def _remove_partial(part_path: str, meta_path: str) -> None:
         with contextlib.suppress(OSError):
             if os.path.exists(path):
                 os.remove(path)
+    # Drop the staging directory once nothing else is being downloaded into it.
+    with contextlib.suppress(OSError):
+        os.rmdir(os.path.dirname(part_path))
 
 
-def _read_resume_state(url: str, part_path: str, meta_path: str) -> tuple[int, str | None]:
-    """Return (bytes already on disk, If-Range validator) for a resumable partial file.
+def _read_resume_state(
+    url: str, part_path: str, meta_path: str
+) -> tuple[int, str | None, str | None]:
+    """Return (bytes on disk, If-Range validator, final URL) for a resumable partial file.
 
     A partial file is only resumed if it was written for the same URL and the server
     gave a validator for it; otherwise it is removed and the download starts over.
+    The final URL is where the partial bytes came from after redirects.
     """
     if not os.path.exists(part_path):
         _remove_partial(part_path, meta_path)
-        return 0, None
+        return 0, None, None
     try:
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
@@ -481,17 +497,17 @@ def _read_resume_state(url: str, part_path: str, meta_path: str) -> tuple[int, s
     validator = meta.get("validator") if isinstance(meta, dict) else None
     if not validator or meta.get("url") != url or offset <= 0:
         _remove_partial(part_path, meta_path)
-        return 0, None
-    return offset, validator
+        return 0, None, None
+    return offset, validator, meta.get("final_url")
 
 
-def _content_range_start_and_total(value: str) -> tuple[int | None, int | None]:
-    """Parse 'bytes <start>-<end>/<total>' into (start, total); total is None when '*'."""
+def _parse_content_range(value: str) -> tuple[int | None, int | None, int | None]:
+    """Parse 'bytes <start>-<end>/<total>' into (start, end, total); total is None when '*'."""
     match = re.fullmatch(r"\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*", value or "")
     if not match:
-        return None, None
+        return None, None, None
     total = None if match.group(3) == "*" else int(match.group(3))
-    return int(match.group(1)), total
+    return int(match.group(1)), int(match.group(2)), total
 
 
 def _validate_max_retries(max_retries: int) -> int:
@@ -733,12 +749,14 @@ def _download_file_once(
     headers["Accept-Encoding"] = (
         "identity"  # disable gzip to get correct content-length
     )
-    # Data is written to <file>.part and renamed when complete. A partial file left
-    # by an interrupted attempt is resumed with a Range request; If-Range makes the
-    # server send the whole file instead if it changed since the partial was written.
-    part_path = filename + PARTIAL_SUFFIX
-    meta_path = filename + PARTIAL_META_SUFFIX
-    resume_offset, resume_validator = _read_resume_state(url, part_path, meta_path)
+    # Data is staged in <dir>/.databus-partial/<file> and moved into place when
+    # complete. A partial file left by an interrupted attempt is resumed with a
+    # Range request; If-Range makes the server send the whole file instead if it
+    # changed since the partial was written.
+    part_path, meta_path = _partial_paths(filename)
+    resume_offset, resume_validator, resume_final_url = _read_resume_state(
+        url, part_path, meta_path
+    )
     if resume_offset:
         headers["Range"] = f"bytes={resume_offset}-"
         headers["If-Range"] = resume_validator
@@ -805,10 +823,30 @@ def _download_file_once(
                 "Unauthorized: access denied. Check your --databus-key or --vault-token settings."
             )
 
+        resuming = False
+        total_size_in_bytes = 0
+        restart_reason = None
         if resume_offset and response.status_code == 416:
-            # The server cannot serve the requested range (for example the file
-            # shrank), so drop the partial file and download from the start.
-            print(f"Cannot resume {file} (HTTP 416); restarting the download")
+            # The server cannot serve the requested range (for example the file shrank).
+            restart_reason = "HTTP 416"
+        elif resume_offset and response.status_code == 206:
+            start, end, total = _parse_content_range(
+                response.headers.get("Content-Range", "")
+            )
+            final_url = getattr(response, "url", None) or url
+            if resume_final_url and final_url != resume_final_url:
+                # A strong ETag only identifies a file on one server; a mirror may
+                # reuse it for different bytes.
+                restart_reason = "the download now comes from a different location"
+            elif start != resume_offset or total is None or end != total - 1:
+                # Only a range that runs from our offset to a known end can be appended.
+                restart_reason = "unexpected Content-Range"
+            else:
+                resuming = True
+                total_size_in_bytes = total
+        if restart_reason:
+            # Drop the partial file and download from the start.
+            print(f"Cannot resume {file} ({restart_reason}); restarting the download")
             close_fn = getattr(response, "close", None)
             if callable(close_fn):
                 close_fn()
@@ -836,33 +874,29 @@ def _download_file_once(
                 raise e
 
         # --- 4. Download with progress bar ---
-        content_length = int(response.headers.get("content-length", 0))
-        resuming = False
-        if resume_offset and response.status_code == 206:
-            start, total = _content_range_start_and_total(
-                response.headers.get("Content-Range", "")
+        if response.status_code == 206 and not resuming:
+            # A partial response to a request without Range (or after a restart)
+            # would be saved as if it were the whole file.
+            raise _TruncatedDownloadError(
+                f"Server sent a partial response for {file} without a matching range request"
             )
-            if start == resume_offset:
-                resuming = True
-                total_size_in_bytes = (
-                    total if total is not None
-                    else (resume_offset + content_length if content_length else 0)
-                )
-            else:
-                # Not the range we asked for: the bytes cannot be appended safely.
-                _remove_partial(part_path, meta_path)
-                raise _TruncatedDownloadError(
-                    f"Server answered the resume of {file} with an unexpected range"
-                )
         if not resuming:
             # A 200 means the server ignored the range or the file changed: start over.
             resume_offset = 0
-            total_size_in_bytes = content_length
+            total_size_in_bytes = int(response.headers.get("content-length", 0))
             _remove_partial(part_path, meta_path)
+            os.makedirs(os.path.dirname(part_path), exist_ok=True)
             validator = _resume_validator(response.headers)
             if validator:
                 with open(meta_path, "w", encoding="utf-8") as mf:
-                    json.dump({"url": url, "validator": validator}, mf)
+                    json.dump(
+                        {
+                            "url": url,
+                            "final_url": getattr(response, "url", None) or url,
+                            "validator": validator,
+                        },
+                        mf,
+                    )
         resumable = os.path.exists(meta_path)
         block_size = 1024  # 1 KiB
 
@@ -897,14 +931,12 @@ def _download_file_once(
         raise _TruncatedDownloadError(
             "Downloaded size does not match Content-Length header"
         )
-    os.replace(part_path, filename)
-    _remove_partial(part_path, meta_path)
 
-    # --- 6. Validate checksum on original downloaded file (BEFORE conversion) ---
+    # --- 6. Validate checksum on the staged file, before it replaces anything ---
     actual_checksum = None
     if validate_checksum:
         try:
-            actual_checksum, _ = compute_sha256_and_length(filename)
+            actual_checksum, _ = compute_sha256_and_length(part_path)
         except (OSError, IOError) as e:
             print(f"WARNING: error computing checksum for {filename}: {e}")
             actual_checksum = None
@@ -919,13 +951,14 @@ def _download_file_once(
             )
         else:
             if actual_checksum.lower() != expected_checksum.lower():
-                try:
-                    os.remove(filename)
-                except OSError:
-                    pass
+                # Leave any existing destination file untouched.
+                _remove_partial(part_path, meta_path)
                 raise IOError(
                     f"Checksum mismatch for {filename}: expected {expected_checksum}, got {actual_checksum}"
                 )
+
+    os.replace(part_path, filename)
+    _remove_partial(part_path, meta_path)
 
     # --- 7. Unified compression/format conversion pass ---
     source_compression = _detect_compression_format(file)

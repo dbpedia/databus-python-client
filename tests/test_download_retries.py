@@ -218,6 +218,7 @@ def test_partial_file_is_removed_after_truncation_exhaustion(monkeypatch, tmp_pa
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=1)
 
     assert not (tmp_path / "file.ttl").exists()
+    assert not (tmp_path / dl.PARTIAL_DIR).exists()
 
 
 def test_partial_file_is_removed_after_mid_stream_error_exhaustion(monkeypatch, tmp_path):
@@ -236,6 +237,7 @@ def test_partial_file_is_removed_after_mid_stream_error_exhaustion(monkeypatch, 
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=1)
 
     assert not (tmp_path / "file.ttl").exists()
+    assert not (tmp_path / dl.PARTIAL_DIR).exists()
 
 
 def test_retry_exhaustion_raises_and_logs_outcome(monkeypatch, tmp_path, capsys):
@@ -576,6 +578,7 @@ def test_keyboard_interrupt_removes_partial_file(monkeypatch, tmp_path):
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=2)
 
     assert not (tmp_path / "file.ttl").exists()
+    assert not (tmp_path / dl.PARTIAL_DIR).exists()
     assert resp.closed
     assert calls["get"] == 1
     assert sleeps == []
@@ -712,8 +715,8 @@ def test_open_permission_error_preserves_existing_file(monkeypatch, tmp_path):
     real_open = builtins.open
 
     def fail_open(path, mode="r", *args, **kwargs):
-        # Data is written to <file>.part first, so that is where opening fails
-        if str(path) == str(existing) + ".part" and "w" in mode:
+        # Data is staged in PARTIAL_DIR first, so that is where opening fails
+        if str(path) == str(tmp_path / dl.PARTIAL_DIR / "data.ttl") and "w" in mode:
             raise PermissionError("read-only file")
         return real_open(path, mode, *args, **kwargs)
 
