@@ -34,6 +34,7 @@ def app():
 @app.command()
 @click.option(
     "--version-id",
+    "--versionid",
     "version_id",
     required=True,
     help="Target databus version/dataset identifier of the form "

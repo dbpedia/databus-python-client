@@ -151,6 +151,7 @@ databusclient deploy [OPTIONS] [DISTRIBUTIONS]...
 ```
 - `--version-id`
   - Target Databus version identifier, e.g. `https://databus.dbpedia.org/$ACCOUNT/$GROUP/$ARTIFACT/$VERSION`. Required.
+  - The legacy spelling `--versionid` is also accepted.
 - `--title`, `--abstract`, `--description`
   - Used for both the artifact and the version metadata. Updating them updates both. Required.
 - `--license`
@@ -179,11 +180,12 @@ databusclient deploy \
 --apikey MYSTERIOUS \
 'https://raw.githubusercontent.com/dbpedia/databus/master/server/app/api/swagger.yml|type=swagger'
 ```
-A few more notes for CLI usage:
+When deploying one file, you can omit content variants in either of these forms.
 
-- The content variants can be left out ONLY IF there is just one distribution
-  - For complete inferred: Just use the URL with `https://raw.githubusercontent.com/dbpedia/databus/master/server/app/api/swagger.yml`
-  - If other parameters are used, you need to leave them empty like `https://raw.githubusercontent.com/dbpedia/databus/master/server/app/api/swagger.yml||yml|7a751b6dd5eb8d73d97793c3c564c71ab7b565fa4ba619e4a8fd05a6f80ff653:367116`
+- Pass the URL alone. The client infers the format from the filename and recognizes `.bz2`, `.gz`, or `.xz` as compression when a format extension precedes it. It downloads the file to compute its SHA-256 and byte size. For other compression types, specify the format and compression explicitly.
+- Pass a quoted argument such as `'https://example.org/file.txt.bz2||txt|bz2|<sha256>:45'`. The double pipe leaves the variant field empty. Replace `<sha256>` and `45` with the file's SHA-256 and byte size to skip the client download.
+
+For a dataset with multiple files, each distribution requires content variants.
 
 ### Mode 2: Deploy with Metadata File
 
