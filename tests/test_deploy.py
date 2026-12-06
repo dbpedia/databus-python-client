@@ -15,6 +15,7 @@ FILE_URL = "https://data.openflaas.de/milandoj/group-1/artifact-1/version-1/file
 VERSION_ID = "https://databus.openflaas.de/milandoj/group-1/artifact-1/version-1"
 SHA256 = "54407588e5aec9f4ba03778ed979393621a9bd6354aa17ca2b405ad3a172f2de"
 FILE_BYTES = b"offline deployment fixture"
+FILE_STATS = hashlib.sha256(FILE_BYTES).hexdigest(), len(FILE_BYTES)
 
 
 @pytest.mark.parametrize(
@@ -70,16 +71,36 @@ def test_distribution_cases(
 
 @pytest.mark.parametrize("version_option", ["--version-id", "--versionid"])
 @pytest.mark.parametrize(
-    ("suffix", "expected_checksum", "expected_size"),
+    ("url", "suffix", "expected_stats", "expected_filetype"),
     [
         pytest.param(
-            "", hashlib.sha256(FILE_BYTES).hexdigest(), len(FILE_BYTES), id="bare-url"
+            FILE_URL, "", FILE_STATS, ("txt", "bz2"), id="bare-url"
         ),
-        pytest.param(f"||txt|bz2|{SHA256}:45", SHA256, 45, id="explicit-metadata"),
+        pytest.param(
+            "https://example.org/dataset.v1.ttl",
+            "",
+            FILE_STATS,
+            ("ttl", "none"),
+            id="bare-url-with-dotted-filename",
+        ),
+        pytest.param(
+            "https://example.org/dataset.v1.ttl.gz?token=abc.def",
+            "",
+            FILE_STATS,
+            ("ttl", "gz"),
+            id="bare-url-with-compressed-dotted-filename",
+        ),
+        pytest.param(
+            FILE_URL,
+            f"||txt|bz2|{SHA256}:45",
+            (SHA256, 45),
+            ("txt", "bz2"),
+            id="explicit-metadata",
+        ),
     ],
 )
 def test_deploy_one_file_without_content_variants(
-    monkeypatch, version_option, suffix, expected_checksum, expected_size
+    monkeypatch, version_option, url, suffix, expected_stats, expected_filetype
 ):
     fetch = Mock(return_value=Mock(status_code=200, content=FILE_BYTES))
     publish = Mock(return_value=Mock(status_code=200))
@@ -102,7 +123,7 @@ def test_deploy_one_file_without_content_variants(
             "http://dalicc.net/licenselibrary/AdaptivePublicLicense10",
             "--apikey",
             "test-key",
-            FILE_URL + suffix,
+            url + suffix,
         ],
     )
 
@@ -110,17 +131,19 @@ def test_deploy_one_file_without_content_variants(
     if suffix:
         fetch.assert_not_called()
     else:
-        fetch.assert_called_once_with(FILE_URL, timeout=30)
+        fetch.assert_called_once_with(url, timeout=30)
     publish.assert_called_once()
     assert publish.call_args.args[0].startswith("https://databus.openflaas.de/api/publish?")
     dataset = json.loads(publish.call_args.kwargs["data"])["@graph"][-1]
     assert dataset["@id"] == VERSION_ID
+    expected_checksum, expected_size = expected_stats
+    expected_format, expected_compression = expected_filetype
     assert dataset["distribution"] == [
         {
             "@type": "Part",
-            "downloadURL": FILE_URL,
-            "formatExtension": "txt",
-            "compression": "bz2",
+            "downloadURL": url,
+            "formatExtension": expected_format,
+            "compression": expected_compression,
             "sha256sum": expected_checksum,
             "byteSize": expected_size,
         }

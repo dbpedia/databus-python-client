@@ -9,6 +9,7 @@ import hashlib
 import json
 from enum import Enum
 from typing import Dict, List, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 import requests
 
@@ -125,30 +126,16 @@ def _get_extensions(distribution_str: str) -> Tuple[str, str, str]:
             compression = "none"
         return extension_part, format_extension, compression
 
-    # here we go if format not explicitly set: infer it from the path
+    url = distribution_str.split("|", 1)[0]
+    filename = urlsplit(url).path.rsplit("/", 1)[-1]
+    dot_splits = filename.rsplit(".", 2)
+    if len(dot_splits) == 1:
+        return "", "file", "none"
 
-    # first set default values
-    format_extension = "file"
-    compression = "none"
-
-    # get the last segment of the URL
-    last_segment = str(distribution_str).split("|")[0].split("/")[-1]
-
-    # cut of fragments and split by dots
-    dot_splits = last_segment.split("#")[0].rsplit(".", 2)
-
-    if len(dot_splits) > 1:
-        # if only format is given (no compression)
-        format_extension = dot_splits[-1]
-        extension_part = f".{format_extension}"
-
-    if len(dot_splits) > 2:
-        # if format and compression is in the filename
-        compression = dot_splits[-1]
-        format_extension = dot_splits[-2]
-        extension_part = f".{format_extension}.{compression}"
-
-    return extension_part, format_extension, compression
+    suffix = dot_splits[-1]
+    if len(dot_splits) == 3 and suffix.lower() in {"bz2", "gz", "xz"}:
+        return f".{dot_splits[-2]}.{suffix}", dot_splits[-2], suffix.lower()
+    return f".{suffix}", suffix, "none"
 
 
 def _get_file_stats(distribution_str: str) -> Tuple[Optional[str], Optional[int]]:

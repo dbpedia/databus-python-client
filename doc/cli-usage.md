@@ -182,7 +182,7 @@ databusclient deploy \
 ```
 When deploying one file, you can omit content variants in either of these forms.
 
-- Pass the URL alone. The client infers the format and compression from the filename, then downloads the file to compute its SHA-256 and byte size.
+- Pass the URL alone. The client infers the format from the filename and recognizes `.bz2`, `.gz`, or `.xz` as compression when a format extension precedes it. It downloads the file to compute its SHA-256 and byte size. For other compression types, specify the format and compression explicitly.
 - Pass a quoted argument such as `'https://example.org/file.txt.bz2||txt|bz2|<sha256>:45'`. The double pipe leaves the variant field empty. Replace `<sha256>` and `45` with the file's SHA-256 and byte size to skip the client download.
 
 For a dataset with multiple files, each distribution requires content variants.
