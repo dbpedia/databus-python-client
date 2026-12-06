@@ -716,7 +716,7 @@ def test_open_permission_error_preserves_existing_file(monkeypatch, tmp_path):
 
     def fail_open(path, mode="r", *args, **kwargs):
         # Data is staged in PARTIAL_DIR first, so that is where opening fails
-        if str(path) == str(tmp_path / dl.PARTIAL_DIR / "data.ttl") and "w" in mode:
+        if str(path) == str(tmp_path / dl.PARTIAL_DIR / "files" / "data.ttl") and "w" in mode:
             raise PermissionError("read-only file")
         return real_open(path, mode, *args, **kwargs)
 

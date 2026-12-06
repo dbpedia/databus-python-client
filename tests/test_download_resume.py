@@ -71,13 +71,13 @@ STAGING = dl.PARTIAL_DIR
 
 
 def _leave_partial(tmp_path, data=b"hello", url=URL, validator='"abc"', final_url=None):
-    staging = tmp_path / STAGING
-    staging.mkdir(exist_ok=True)
-    (staging / "data.ttl").write_bytes(data)
+    (tmp_path / STAGING / "files").mkdir(parents=True, exist_ok=True)
+    (tmp_path / STAGING / "meta").mkdir(parents=True, exist_ok=True)
+    (tmp_path / STAGING / "files" / "data.ttl").write_bytes(data)
     meta = {"url": url, "validator": validator}
     if final_url is not None:
         meta["final_url"] = final_url
-    (staging / "data.ttl.json").write_text(json.dumps(meta))
+    (tmp_path / STAGING / "meta" / "data.ttl.json").write_text(json.dumps(meta))
 
 
 def _no_partial_files(tmp_path):
@@ -175,8 +175,8 @@ def test_interruption_with_retries_exhausted_keeps_the_partial_file(monkeypatch,
     with pytest.raises(requests.exceptions.ChunkedEncodingError):
         dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
 
-    assert (tmp_path / STAGING / "data.ttl").read_bytes() == b"hello"
-    assert json.loads((tmp_path / STAGING / "data.ttl.json").read_text()) == {
+    assert (tmp_path / STAGING / "files" / "data.ttl").read_bytes() == b"hello"
+    assert json.loads((tmp_path / STAGING / "meta" / "data.ttl.json").read_text()) == {
         "url": URL,
         "final_url": URL,
         "validator": '"abc"',
@@ -295,3 +295,19 @@ def test_workflow_outputs_exclude_unfinished_downloads(tmp_path):
     (tmp_path / "done.ttl").write_bytes(b"x")
 
     assert DownloadStep._collect_output_files(str(tmp_path)) == [str(tmp_path / "done.ttl")]
+
+
+def test_staged_payload_named_like_metadata_survives_a_sibling_download(monkeypatch, tmp_path):
+    # An interrupted download of data.ttl.json must not be wiped by a later download of data.ttl.
+    (tmp_path / STAGING / "files").mkdir(parents=True)
+    (tmp_path / STAGING / "meta").mkdir(parents=True)
+    (tmp_path / STAGING / "files" / "data.ttl.json").write_bytes(b"partial json")
+    (tmp_path / STAGING / "meta" / "data.ttl.json.json").write_text(
+        json.dumps({"url": "https://example.org/data.ttl.json", "validator": '"j"'})
+    )
+    _serve(monkeypatch, _full())
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert (tmp_path / STAGING / "files" / "data.ttl.json").read_bytes() == b"partial json"

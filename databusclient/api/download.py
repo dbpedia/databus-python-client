@@ -448,10 +448,15 @@ def _partial_paths(filename: str) -> tuple[str, str]:
 
     Staging files live in a hidden subdirectory, so they never clash with a real
     file of the dataset (for example one that is itself named `data.ttl.part`).
+    Payloads and metadata use separate folders, so the metadata of `data.ttl`
+    never shares a path with the staged payload of a file named `data.ttl.json`.
     """
     directory, name = os.path.split(filename)
-    part_path = os.path.join(directory, PARTIAL_DIR, name)
-    return part_path, part_path + ".json"
+    staging = os.path.join(directory, PARTIAL_DIR)
+    return (
+        os.path.join(staging, "files", name),
+        os.path.join(staging, "meta", name + ".json"),
+    )
 
 
 def _resume_validator(headers) -> str | None:
@@ -471,9 +476,15 @@ def _remove_partial(part_path: str, meta_path: str) -> None:
         with contextlib.suppress(OSError):
             if os.path.exists(path):
                 os.remove(path)
-    # Drop the staging directory once nothing else is being downloaded into it.
-    with contextlib.suppress(OSError):
-        os.rmdir(os.path.dirname(part_path))
+    # Drop the staging folders once nothing else is being downloaded into them
+    # (rmdir fails, and is ignored, while a folder is not empty).
+    for folder in (
+        os.path.dirname(part_path),
+        os.path.dirname(meta_path),
+        os.path.dirname(os.path.dirname(part_path)),
+    ):
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
 
 
 def _read_resume_state(
@@ -886,6 +897,7 @@ def _download_file_once(
             total_size_in_bytes = int(response.headers.get("content-length", 0))
             _remove_partial(part_path, meta_path)
             os.makedirs(os.path.dirname(part_path), exist_ok=True)
+            os.makedirs(os.path.dirname(meta_path), exist_ok=True)
             validator = _resume_validator(response.headers)
             if validator:
                 with open(meta_path, "w", encoding="utf-8") as mf:
