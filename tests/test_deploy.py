@@ -1,130 +1,127 @@
-"""Client tests"""
+"""Exercise deployment argument parsing and the CLI publish payload."""
 
-from collections import OrderedDict
+import hashlib
+import json
+from unittest.mock import Mock
 
 import pytest
+from click.testing import CliRunner
 
-from databusclient.api.deploy import (
-    create_dataset,
-    create_distribution,
-    get_file_info,
-    _get_content_variants,
-    BadArgumentException,
+from databusclient.api import deploy as deploy_api
+from databusclient.cli import app
+
+
+FILE_URL = "https://data.openflaas.de/milandoj/group-1/artifact-1/version-1/file.txt.bz2"
+VERSION_ID = "https://databus.openflaas.de/milandoj/group-1/artifact-1/version-1"
+SHA256 = "54407588e5aec9f4ba03778ed979393621a9bd6354aa17ca2b405ad3a172f2de"
+FILE_BYTES = b"offline deployment fixture"
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        ("|lang=en_type=parsed", {"lang": "en", "type": "parsed"}),
+        (f"||txt|bz2|{SHA256}:45", {}),
+        ("", {}),
+    ],
 )
-
-EXAMPLE_URL = "https://raw.githubusercontent.com/dbpedia/databus/608482875276ef5df00f2360a2f81005e62b58bd/server/app/api/swagger.yml"
-
-
-def test_get_content_variants():
-    # With content variants
-    cvs = _get_content_variants(
-        "https://example.com/file.ttl|lang=en_type=parsed|ttl|none|sha256hash|12345"
-    )
-    assert cvs == {
-        "lang": "en",
-        "type": "parsed",
-    }
-
-    # Without content variants
-    cvs = _get_content_variants(
-        "https://example.com/file.ttl||ttl|none|sha256hash|12345"
-    )
-    assert cvs == {}
-
-    csv = _get_content_variants("https://example.com/file.ttl")
-    assert csv == {}
-
-    # Wrong format
-    with pytest.raises(BadArgumentException):
-        _ = _get_content_variants("https://example.com/file.ttl|invalidformat")
+def test_get_content_variants(suffix, expected):
+    assert deploy_api._get_content_variants(FILE_URL + suffix) == expected
 
 
-@pytest.mark.skip(reason="temporarily disabled since code needs fixing")
-def test_distribution_cases():
-    metadata_args_with_filler = OrderedDict()
+def test_get_content_variants_rejects_malformed_field():
+    with pytest.raises(deploy_api.BadArgumentException, match="Expected 'key=value'"):
+        deploy_api._get_content_variants(f"{FILE_URL}|invalidformat")
 
-    metadata_args_with_filler["type=config_source=databus"] = ""
-    metadata_args_with_filler["yml"] = None
-    metadata_args_with_filler["none"] = None
-    metadata_args_with_filler[
-        "79582a2a7712c0ce78a74bb55b253dc2064931364cf9c17c827370edf9b7e4f1:56737"
-    ] = None
 
-    # test by leaving out an argument each
-    artifact_name = "databusclient-pytest"
-    uri = "https://raw.githubusercontent.com/dbpedia/databus/master/server/app/api/swagger.yml"
-    parameters = list(metadata_args_with_filler.keys())
-
-    for i in range(0, len(metadata_args_with_filler.keys())):
-        if i == 1:
-            continue
-
-        dst_string = f"{uri}"
-        for j in range(0, len(metadata_args_with_filler.keys())):
-            if j == i:
-                replacement = metadata_args_with_filler[parameters[j]]
-                if replacement is None:
-                    pass
-                else:
-                    dst_string += f"|{replacement}"
-            else:
-                dst_string += f"|{parameters[j]}"
-
-        print(f"{dst_string=}")
+@pytest.mark.parametrize(
+    ("variant_field", "filetype_fields", "expected_variants", "expected_filetype"),
+    [
         (
-            name,
-            cvs,
-            formatExtension,
-            compression,
-            sha256sum,
-            content_length,
-        ) = get_file_info(artifact_name, dst_string)
+            "type=config_source=databus",
+            "|yml|gz",
+            {"type": "config", "source": "databus"},
+            ("yml", "gz"),
+        ),
+        ("", "|yml|gz", {}, ("yml", "gz")),
+        ("", "|yml", {}, ("yml", "none")),
+        ("", "", {}, ("txt", "bz2")),
+    ],
+)
+def test_distribution_cases(
+    monkeypatch, variant_field, filetype_fields, expected_variants, expected_filetype
+):
+    fetch = Mock(side_effect=AssertionError("Unexpected file download"))
+    monkeypatch.setattr(deploy_api.requests, "get", fetch)
+    distribution = f"{FILE_URL}|{variant_field}{filetype_fields}|{SHA256}:45"
 
-        created_dst_str = create_distribution(
-            uri, cvs, formatExtension, compression, (sha256sum, content_length)
-        )
-
-        assert dst_string == created_dst_str
-
-
-@pytest.mark.skip(reason="temporarily disabled since code needs fixing")
-def test_empty_cvs():
-    dst = [create_distribution(url=EXAMPLE_URL, cvs={})]
-
-    dataset = create_dataset(
-        version_id="https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01/",
-        artifact_version_title="Test Title",
-        artifact_version_abstract="Test abstract blabla",
-        artifact_version_description="Test description blabla",
-        license_url="https://license.url/test/",
-        distributions=dst,
+    variants, file_format, compression, checksum, size = deploy_api.get_file_info(
+        distribution
     )
 
-    correct_dataset = {
-        "@context": "https://downloads.dbpedia.org/databus/context.jsonld",
-        "@graph": [
-            {
-                "@type": "Dataset",
-                "@id": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01#Dataset",
-                "hasVersion": "1970.01.01",
-                "title": "Test Title",
-                "abstract": "Test abstract blabla",
-                "description": "Test description blabla",
-                "license": "https://license.url/test/",
-                "distribution": [
-                    {
-                        "@id": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01#artifact.yml",
-                        "@type": "Part",
-                        "file": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01/artifact.yml",
-                        "formatExtension": "yml",
-                        "compression": "none",
-                        "downloadURL": EXAMPLE_URL,
-                        "byteSize": 59986,
-                        "sha256sum": "088e6161bf8b4861bdd4e9f517be4441b35a15346cb9d2d3c6d2e3d6cd412030",
-                    }
-                ],
-            }
-        ],
-    }
+    assert variants == expected_variants
+    assert (file_format, compression) == expected_filetype
+    assert (checksum, size) == (SHA256, 45)
+    assert deploy_api.create_distribution(
+        FILE_URL, variants, file_format, compression, (checksum, size)
+    ) == f"{FILE_URL}|{variant_field}|{file_format}|{compression}|{SHA256}:45"
+    fetch.assert_not_called()
 
-    assert dataset == correct_dataset
+
+@pytest.mark.parametrize("version_option", ["--version-id", "--versionid"])
+@pytest.mark.parametrize(
+    ("suffix", "expected_checksum", "expected_size"),
+    [
+        pytest.param(
+            "", hashlib.sha256(FILE_BYTES).hexdigest(), len(FILE_BYTES), id="bare-url"
+        ),
+        pytest.param(f"||txt|bz2|{SHA256}:45", SHA256, 45, id="explicit-metadata"),
+    ],
+)
+def test_deploy_one_file_without_content_variants(
+    monkeypatch, version_option, suffix, expected_checksum, expected_size
+):
+    fetch = Mock(return_value=Mock(status_code=200, content=FILE_BYTES))
+    publish = Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr(deploy_api.requests, "get", fetch)
+    monkeypatch.setattr(deploy_api.requests, "post", publish)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "deploy",
+            version_option,
+            VERSION_ID,
+            "--title",
+            "version-1 title",
+            "--abstract",
+            "version abstract",
+            "--description",
+            "version description",
+            "--license",
+            "http://dalicc.net/licenselibrary/AdaptivePublicLicense10",
+            "--apikey",
+            "test-key",
+            FILE_URL + suffix,
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    if suffix:
+        fetch.assert_not_called()
+    else:
+        fetch.assert_called_once_with(FILE_URL, timeout=30)
+    publish.assert_called_once()
+    assert publish.call_args.args[0].startswith("https://databus.openflaas.de/api/publish?")
+    dataset = json.loads(publish.call_args.kwargs["data"])["@graph"][-1]
+    assert dataset["@id"] == VERSION_ID
+    assert dataset["distribution"] == [
+        {
+            "@type": "Part",
+            "downloadURL": FILE_URL,
+            "formatExtension": "txt",
+            "compression": "bz2",
+            "sha256sum": expected_checksum,
+            "byteSize": expected_size,
+        }
+    ]
