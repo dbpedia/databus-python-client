@@ -6,13 +6,17 @@ import lzma
 from typing import List, Optional, Tuple
 import re
 import shutil
+from datetime import datetime, timezone
+import email.utils
+import contextlib
+import math
 import tempfile
+import time
 from urllib.parse import urljoin, urlparse
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
 from tqdm import tqdm
-from datetime import datetime, timezone
 
 from databusclient.version import __version__
 
@@ -42,6 +46,11 @@ COMPRESSION_MODULES = {
     "gz": gzip,
     "xz": lzma,
 }
+
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_RETRY_BACKOFF_BASE = 1.0
+MAX_RETRY_DELAY = 60.0
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 DEFAULT_USER_AGENT = (
     f"databus-python-client/{__version__} "
@@ -427,7 +436,233 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
     return checksums
 
 
+class _TruncatedDownloadError(IOError):
+    """Raised when the number of downloaded bytes does not match Content-Length."""
+
+
+PARTIAL_DIR = ".databus-partial"
+
+
+def _partial_paths(filename: str) -> tuple[str, str]:
+    """Return the staging path for `filename` and its resume metadata path.
+
+    Staging files live in a hidden subdirectory, so they never clash with a real
+    file of the dataset (for example one that is itself named `data.ttl.part`).
+    Payloads and metadata use separate folders, so the metadata of `data.ttl`
+    never shares a path with the staged payload of a file named `data.ttl.json`.
+    """
+    directory, name = os.path.split(filename)
+    staging = os.path.join(directory, PARTIAL_DIR)
+    return (
+        os.path.join(staging, "files", name),
+        os.path.join(staging, "meta", name + ".json"),
+    )
+
+
+def _resume_validator(headers) -> str | None:
+    """Return a value usable in If-Range: a strong ETag, else Last-Modified.
+
+    Weak ETags (W/"...") are not allowed in If-Range, so they are skipped.
+    """
+    etag = (headers.get("ETag") or "").strip()
+    if etag and not etag.startswith("W/"):
+        return etag
+    last_modified = (headers.get("Last-Modified") or "").strip()
+    return last_modified or None
+
+
+def _remove_partial(part_path: str, meta_path: str) -> None:
+    for path in (part_path, meta_path):
+        with contextlib.suppress(OSError):
+            if os.path.exists(path):
+                os.remove(path)
+    # Drop the staging folders once nothing else is being downloaded into them
+    # (rmdir fails, and is ignored, while a folder is not empty).
+    for folder in (
+        os.path.dirname(part_path),
+        os.path.dirname(meta_path),
+        os.path.dirname(os.path.dirname(part_path)),
+    ):
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+
+
+def _read_resume_state(
+    url: str, part_path: str, meta_path: str
+) -> tuple[int, str | None, str | None]:
+    """Return (bytes on disk, If-Range validator, final URL) for a resumable partial file.
+
+    A partial file is only resumed if it was written for the same URL and the server
+    gave a validator for it; otherwise it is removed and the download starts over.
+    The final URL is where the partial bytes came from after redirects.
+    """
+    if not os.path.exists(part_path):
+        _remove_partial(part_path, meta_path)
+        return 0, None, None
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        offset = os.path.getsize(part_path)
+    except (OSError, ValueError):
+        meta, offset = None, 0
+    validator = meta.get("validator") if isinstance(meta, dict) else None
+    if not validator or meta.get("url") != url or offset <= 0:
+        _remove_partial(part_path, meta_path)
+        return 0, None, None
+    return offset, validator, meta.get("final_url")
+
+
+def _parse_content_range(value: str) -> tuple[int | None, int | None, int | None]:
+    """Parse 'bytes <start>-<end>/<total>' into (start, end, total); total is None when '*'."""
+    match = re.fullmatch(r"\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*", value or "")
+    if not match:
+        return None, None, None
+    total = None if match.group(3) == "*" else int(match.group(3))
+    return int(match.group(1)), int(match.group(2)), total
+
+
+def _validate_max_retries(max_retries: int) -> int:
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise ValueError(
+            f"max_retries must be a non-negative integer, got {max_retries!r}"
+        )
+    return max_retries
+
+
+def _is_transient_download_error(exc: Exception) -> bool:
+    if isinstance(exc, requests.exceptions.SSLError):
+        return False
+    if isinstance(
+        exc,
+        (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+            _TruncatedDownloadError,
+        ),
+    ):
+        return True
+    if isinstance(exc, requests.exceptions.HTTPError):
+        response = getattr(exc, "response", None)
+        if response is not None and response.status_code in RETRYABLE_STATUS_CODES:
+            return True
+    return False
+
+
+def _parse_retry_after(value: str) -> float | None:
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        return seconds if math.isfinite(seconds) and seconds >= 0 else None
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return max(0.0, (dt - datetime.now(dt.tzinfo)).total_seconds())
+
+
+def _compute_retry_delay(
+    retry_num: int,
+    exc: Exception,
+    backoff_base: float = DEFAULT_RETRY_BACKOFF_BASE,
+    max_delay: float = MAX_RETRY_DELAY,
+) -> float:
+    delay = min(backoff_base * (2 ** (retry_num - 1)), max_delay)
+    if isinstance(exc, requests.exceptions.HTTPError):
+        response = getattr(exc, "response", None)
+        if response is not None:
+            retry_after = response.headers.get("Retry-After")
+            if retry_after is not None:
+                parsed = _parse_retry_after(retry_after)
+                if parsed is not None:
+                    return min(parsed, max_delay)
+    return delay
+
+
+def _format_retry_reason(exc: Exception) -> str:
+    if isinstance(exc, requests.exceptions.HTTPError):
+        response = getattr(exc, "response", None)
+        if response is not None:
+            return f"HTTP {response.status_code}"
+    detail = str(exc).strip()
+    if detail:
+        return f"{type(exc).__name__}: {detail}"
+    return type(exc).__name__
+
+
 def _download_file(
+    url,
+    localDir,
+    vault_token_file=None,
+    databus_key=None,
+    auth_url=None,
+    client_id=None,
+    compression=None,
+    convert_format=None,
+    graph_name=None,
+    base_uri=None,
+    graph_mode=None,
+    validate_checksum: bool = False,
+    expected_checksum: str | None = None,
+    manifest_context=None,
+    user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+) -> None:
+    """Download a file with automatic retries and exponential backoff on transient failures."""
+    max_retries = _validate_max_retries(max_retries)
+
+    for attempt in range(max_retries + 1):
+        try:
+            completed = _download_file_once(
+                url=url,
+                localDir=localDir,
+                vault_token_file=vault_token_file,
+                databus_key=databus_key,
+                auth_url=auth_url,
+                client_id=client_id,
+                compression=compression,
+                convert_format=convert_format,
+                graph_name=graph_name,
+                base_uri=base_uri,
+                graph_mode=graph_mode,
+                validate_checksum=validate_checksum,
+                expected_checksum=expected_checksum,
+                manifest_context=manifest_context,
+                user_agent=user_agent,
+            )
+            if attempt > 0 and completed:
+                print(
+                    f"Download succeeded for {url} on retry {attempt}/{max_retries}."
+                )
+            return
+        except Exception as exc:
+            if not _is_transient_download_error(exc):
+                raise
+            reason = _format_retry_reason(exc)
+            if attempt >= max_retries:
+                if max_retries > 0:
+                    print(
+                        f"Download failed for {url} after {max_retries} retries ({reason})."
+                    )
+                raise
+            retry_num = attempt + 1
+            delay = _compute_retry_delay(retry_num, exc)
+            print(
+                f"WARNING: Transient download error for {url} ({reason}). "
+                f"Retrying in {delay:g}s (attempt {retry_num}/{max_retries})..."
+            )
+            time.sleep(delay)
+
+
+def _download_file_once(
     url,
     localDir,
     vault_token_file=None,
@@ -525,99 +760,195 @@ def _download_file(
     headers["Accept-Encoding"] = (
         "identity"  # disable gzip to get correct content-length
     )
+    # Data is staged in <dir>/.databus-partial/<file> and moved into place when
+    # complete. A partial file left by an interrupted attempt is resumed with a
+    # Range request; If-Range makes the server send the whole file instead if it
+    # changed since the partial was written.
+    part_path, meta_path = _partial_paths(filename)
+    resume_offset, resume_validator, resume_final_url = _read_resume_state(
+        url, part_path, meta_path
+    )
+    if resume_offset:
+        headers["Range"] = f"bytes={resume_offset}-"
+        headers["If-Range"] = resume_validator
+        print(f"Resuming {file} from byte {resume_offset}")
     response = requests.get(
         url, headers=headers, stream=True, allow_redirects=True, timeout=30
     )
-    www = response.headers.get(
-        "WWW-Authenticate", ""
-    )  # Check if authentication is required
+    try:
+        www = response.headers.get(
+            "WWW-Authenticate", ""
+        )  # Check if authentication is required
 
-    # --- 3. Handle authentication responses ---
-    # 3a. Server requests Bearer auth. Only attempt token exchange for hosts
-    # we explicitly consider Vault-protected (VAULT_REQUIRED_HOSTS). This avoids
-    # sending tokens to unrelated hosts and makes auth behavior predictable.
-    if response.status_code == 401 and "bearer" in www.lower():
-        # If host is not configured for Vault, do not attempt token exchange.
-        if host not in VAULT_REQUIRED_HOSTS:
-            raise DownloadAuthError(
-                "Server requests Bearer authentication but this host is not configured for Vault token exchange."
-                " Try providing a databus API key with --databus-key or contact your administrator."
-            )
+        # --- 3. Handle authentication responses ---
+        # 3a. Server requests Bearer auth. Only attempt token exchange for hosts
+        # we explicitly consider Vault-protected (VAULT_REQUIRED_HOSTS). This avoids
+        # sending tokens to unrelated hosts and makes auth behavior predictable.
+        if response.status_code == 401 and "bearer" in www.lower():
+            # If host is not configured for Vault, do not attempt token exchange.
+            if host not in VAULT_REQUIRED_HOSTS:
+                raise DownloadAuthError(
+                    "Server requests Bearer authentication but this host is not configured for Vault token exchange."
+                    " Try providing a databus API key with --databus-key or contact your administrator."
+                )
 
-        # Host requires Vault; ensure token file provided.
-        if not vault_token_file:
-            raise DownloadAuthError(
-                f"Vault token required for host '{host}', but no token was provided. Please use --vault-token."
-            )
+            # Host requires Vault; ensure token file provided.
+            if not vault_token_file:
+                raise DownloadAuthError(
+                    f"Vault token required for host '{host}', but no token was provided. Please use --vault-token."
+                )
 
-        # --- 3b. Fetch Vault token and retry ---
-        # Token exchange is potentially sensitive and should only be performed
-        # for known hosts. __get_vault_access__ handles reading the refresh
-        # token and exchanging it; errors are translated to DownloadAuthError
-        # for user-friendly CLI output.
-        vault_token = __get_vault_access__(url, vault_token_file, auth_url, client_id)
-        headers["Authorization"] = f"Bearer {vault_token}"
+            # --- 3b. Fetch Vault token and retry ---
+            # Token exchange is potentially sensitive and should only be performed
+            # for known hosts. __get_vault_access__ handles reading the refresh
+            # token and exchanging it; errors are translated to DownloadAuthError
+            # for user-friendly CLI output.
+            vault_token = __get_vault_access__(url, vault_token_file, auth_url, client_id)
+            headers["Authorization"] = f"Bearer {vault_token}"
 
-        # Retry with token
-        response = requests.get(url, headers=headers, stream=True, timeout=30)
+            # Retry with token
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                close_fn()
+            response = requests.get(url, headers=headers, stream=True, timeout=30)
 
-        # Map common auth failures to friendly messages
-        if response.status_code == 401:
-            raise DownloadAuthError(
-                "Vault token is invalid or expired. Please generate a new token."
-            )
+            # Map common auth failures to friendly messages
+            if response.status_code == 401:
+                raise DownloadAuthError(
+                    "Vault token is invalid or expired. Please generate a new token."
+                )
+            if response.status_code == 403:
+                raise DownloadAuthError(
+                    "Vault token is valid but has insufficient permissions to access this file."
+                )
+
+        # 3c. Generic forbidden without Bearer challenge
         if response.status_code == 403:
             raise DownloadAuthError(
-                "Vault token is valid but has insufficient permissions to access this file."
+                "Access forbidden: your token or API key does not have permission to download this file."
             )
 
-    # 3c. Generic forbidden without Bearer challenge
-    if response.status_code == 403:
-        raise DownloadAuthError(
-            "Access forbidden: your token or API key does not have permission to download this file."
+        # 3d. Generic unauthorized without Bearer
+        if response.status_code == 401:
+            raise DownloadAuthError(
+                "Unauthorized: access denied. Check your --databus-key or --vault-token settings."
+            )
+
+        resuming = False
+        total_size_in_bytes = 0
+        restart_reason = None
+        if resume_offset and response.status_code == 416:
+            # The server cannot serve the requested range (for example the file shrank).
+            restart_reason = "HTTP 416"
+        elif resume_offset and response.status_code == 206:
+            start, end, total = _parse_content_range(
+                response.headers.get("Content-Range", "")
+            )
+            final_url = getattr(response, "url", None) or url
+            if resume_final_url and final_url != resume_final_url:
+                # A strong ETag only identifies a file on one server; a mirror may
+                # reuse it for different bytes.
+                restart_reason = "the download now comes from a different location"
+            elif start != resume_offset or total is None or end != total - 1:
+                # Only a range that runs from our offset to a known end can be appended.
+                restart_reason = "unexpected Content-Range"
+            else:
+                resuming = True
+                total_size_in_bytes = total
+        if restart_reason:
+            # Drop the partial file and download from the start.
+            print(f"Cannot resume {file} ({restart_reason}); restarting the download")
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                close_fn()
+            _remove_partial(part_path, meta_path)
+            resume_offset = 0
+            headers.pop("Range", None)
+            headers.pop("If-Range", None)
+            response = requests.get(
+                url, headers=headers, stream=True, allow_redirects=True, timeout=30
+            )
+
+        try:
+            response.raise_for_status()  # Raise if still failing
+        except requests.exceptions.HTTPError as e:
+            if response.status_code == 404:
+                print(f"WARNING: Skipping file {url} because it was not found (404).")
+                if manifest_context is not None:
+                    manifest_context.record_file(
+                        url=url,
+                        status="failed",
+                        error_message="404 Not Found",
+                    )
+                return False
+            else:
+                raise e
+
+        # --- 4. Download with progress bar ---
+        if response.status_code == 206 and not resuming:
+            # A partial response to a request without Range (or after a restart)
+            # would be saved as if it were the whole file.
+            raise _TruncatedDownloadError(
+                f"Server sent a partial response for {file} without a matching range request"
+            )
+        if not resuming:
+            # A 200 means the server ignored the range or the file changed: start over.
+            resume_offset = 0
+            total_size_in_bytes = int(response.headers.get("content-length", 0))
+            _remove_partial(part_path, meta_path)
+            os.makedirs(os.path.dirname(part_path), exist_ok=True)
+            os.makedirs(os.path.dirname(meta_path), exist_ok=True)
+            validator = _resume_validator(response.headers)
+            if validator:
+                with open(meta_path, "w", encoding="utf-8") as mf:
+                    json.dump(
+                        {
+                            "url": url,
+                            "final_url": getattr(response, "url", None) or url,
+                            "validator": validator,
+                        },
+                        mf,
+                    )
+        resumable = os.path.exists(meta_path)
+        block_size = 1024  # 1 KiB
+
+        progress_bar = tqdm(
+            total=total_size_in_bytes, initial=resume_offset, unit="iB", unit_scale=True
         )
+        file_opened = False
+        try:
+            with open(part_path, "ab" if resuming else "wb") as f:
+                file_opened = True
+                for data in response.iter_content(block_size):
+                    progress_bar.update(len(data))
+                    f.write(data)
+        except BaseException:
+            # Keep a resumable partial file for the next attempt; remove anything else.
+            if file_opened and not resumable:
+                _remove_partial(part_path, meta_path)
+            raise
+        finally:
+            progress_bar.close()
 
-    # 3d. Generic unauthorized without Bearer
-    if response.status_code == 401:
-        raise DownloadAuthError(
-            "Unauthorized: access denied. Check your --databus-key or --vault-token settings."
-        )
-
-    try:
-        response.raise_for_status()  # Raise if still failing
-    except requests.exceptions.HTTPError as e:
-        if response.status_code == 404:
-            print(f"WARNING: Skipping file {url} because it was not found (404).")
-            if manifest_context is not None:
-                manifest_context.record_file(
-                    url=url,
-                    status="failed",
-                    error_message="404 Not Found",
-                )
-            return
-        else:
-            raise e
-
-    # --- 4. Download with progress bar ---
-    total_size_in_bytes = int(response.headers.get("content-length", 0))
-    block_size = 1024  # 1 KiB
-
-    progress_bar = tqdm(total=total_size_in_bytes, unit="iB", unit_scale=True)
-    with open(filename, "wb") as f:
-        for data in response.iter_content(block_size):
-            progress_bar.update(len(data))
-            f.write(data)
-    progress_bar.close()
+    finally:
+        # Guard for lightweight test doubles that omit close()
+        close_fn = getattr(response, "close", None)
+        if callable(close_fn):
+            close_fn()
 
     # --- 5. Verify download size ---
     if total_size_in_bytes != 0 and progress_bar.n != total_size_in_bytes:
-        raise IOError("Downloaded size does not match Content-Length header")
+        if not resumable:
+            _remove_partial(part_path, meta_path)
+        raise _TruncatedDownloadError(
+            "Downloaded size does not match Content-Length header"
+        )
 
-    # --- 6. Validate checksum on original downloaded file (BEFORE conversion) ---
+    # --- 6. Validate checksum on the staged file, before it replaces anything ---
     actual_checksum = None
     if validate_checksum:
         try:
-            actual_checksum, _ = compute_sha256_and_length(filename)
+            actual_checksum, _ = compute_sha256_and_length(part_path)
         except (OSError, IOError) as e:
             print(f"WARNING: error computing checksum for {filename}: {e}")
             actual_checksum = None
@@ -632,13 +963,14 @@ def _download_file(
             )
         else:
             if actual_checksum.lower() != expected_checksum.lower():
-                try:
-                    os.remove(filename)
-                except OSError:
-                    pass
+                # Leave any existing destination file untouched.
+                _remove_partial(part_path, meta_path)
                 raise IOError(
                     f"Checksum mismatch for {filename}: expected {expected_checksum}, got {actual_checksum}"
                 )
+
+    os.replace(part_path, filename)
+    _remove_partial(part_path, meta_path)
 
     # --- 7. Unified compression/format conversion pass ---
     source_compression = _detect_compression_format(file)
@@ -657,7 +989,7 @@ def _download_file(
                 size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                 downloaded_at=datetime.now(timezone.utc).isoformat(),
             )
-        return
+        return True
 
     temp_paths: list[str] = []
     try:
@@ -700,7 +1032,7 @@ def _download_file(
                     size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                     downloaded_at=datetime.now(timezone.utc).isoformat(),
                 )
-            return
+            return True
 
         # Early exit: if format conversion is requested but input format
         # already matches target format, skip decompression and conversion
@@ -729,7 +1061,7 @@ def _download_file(
                         size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                         downloaded_at=datetime.now(timezone.utc).isoformat(),
                     )
-                return
+                return True
 
         # Determine input for format conversion.
         # If source is compressed, decompress once to a safe temporary file.
@@ -802,7 +1134,7 @@ def _download_file(
                     size_bytes=total_size_in_bytes if total_size_in_bytes else None,
                     downloaded_at=datetime.now(timezone.utc).isoformat(),
                 )
-            return
+            return True
 
         # Standard single-output-file path (Layer 2, and the remaining
         # Layer 3 directions: Triple<->Quad, Triple<->TSD, Quad->TSD).
@@ -875,6 +1207,7 @@ def _download_file(
             downloaded_at=datetime.now(timezone.utc).isoformat(),
         )
 
+    return True
 
 def _download_files(
     urls: List[str],
@@ -892,6 +1225,7 @@ def _download_files(
     validate_checksum: bool = False,
     checksums: dict | None = None,
     user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> None:
     """Download multiple files from the databus.
 
@@ -932,6 +1266,7 @@ def _download_files(
             expected_checksum=expected,
             manifest_context=manifest_context,
             user_agent=user_agent,
+            max_retries=max_retries,
         )
 
 
@@ -1084,6 +1419,7 @@ def _download_collection(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> None:
     """Download all files in a databus collection.
 
@@ -1130,6 +1466,7 @@ def _download_collection(
         validate_checksum=validate_checksum,
         checksums=checksums if checksums else None,
         user_agent=user_agent,
+        max_retries=max_retries,
     )
 
 
@@ -1148,6 +1485,7 @@ def _download_version(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> None:
     """Download all files in a databus artifact version.
 
@@ -1192,6 +1530,7 @@ def _download_version(
         validate_checksum=validate_checksum,
         checksums=checksums,
         user_agent=user_agent,
+        max_retries=max_retries,
     )
 
 
@@ -1211,6 +1550,7 @@ def _download_artifact(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> None:
     """Download files in a databus artifact.
 
@@ -1262,6 +1602,7 @@ def _download_artifact(
             validate_checksum=validate_checksum,
             checksums=checksums,
             user_agent=user_agent,
+            max_retries=max_retries,
         )
 
 
@@ -1342,6 +1683,7 @@ def _download_group(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> None:
     """Download files in a databus group.
 
@@ -1382,6 +1724,7 @@ def _download_group(
             manifest_context=manifest_context,
             validate_checksum=validate_checksum,
             user_agent=user_agent,
+            max_retries=max_retries,
         )
 
 
@@ -1436,6 +1779,7 @@ def download(
     validate_checksum: bool = False,
     manifest_context=None,
     user_agent: str | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> None:
     """Download datasets from databus.
 
@@ -1458,8 +1802,10 @@ def download(
         validate_checksum: Whether to validate checksums after downloading.
         user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
                     the versioned databus-python-client default.
+        max_retries: Maximum retry attempts for transient download failures (0 to disable).
     """
     _validate_graph_mode(graph_mode)
+    max_retries = _validate_max_retries(max_retries)
     for databusURI in databusURIs:
         host, account, group, artifact, version, file = get_databus_id_parts_from_file_url(databusURI)
 
@@ -1491,6 +1837,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    max_retries=max_retries,
                 )
             elif file is not None:
                 print(f"Downloading file: {databusURI}")
@@ -1518,6 +1865,7 @@ def download(
                     validate_checksum=validate_checksum,
                     expected_checksum=expected,
                     user_agent=user_agent,
+                    max_retries=max_retries,
                 )
             elif version is not None:
                 print(f"Downloading version: {databusURI}")
@@ -1536,6 +1884,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    max_retries=max_retries,
                 )
             elif artifact is not None:
                 print(
@@ -1557,6 +1906,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    max_retries=max_retries,
                 )
             elif group is not None and group != "collections":
                 print(
@@ -1578,6 +1928,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    max_retries=max_retries,
                 )
             elif account is not None:
                 print("accountId not supported yet")  # TODO
@@ -1622,4 +1973,5 @@ def download(
                 validate_checksum=validate_checksum,
                 checksums=checksums if checksums else None,
                 user_agent=user_agent,
+                max_retries=max_retries,
             )

@@ -18,7 +18,7 @@ from databusclient.api.deploy import (
     deploy as api_deploy_call,
     deploy_from_metadata,
 )
-from databusclient.api.download import download as api_download
+from databusclient.api.download import PARTIAL_DIR, download as api_download
 from databusclient.extensions import webdav
 from databusclient.manifest.context import ManifestContext
 
@@ -69,22 +69,26 @@ class DownloadStep:
         capture_context = context.manifest_context or ManifestContext(command="download")
         files_before = len(capture_context.files)
 
-        api_download(
-            localDir=local_dir,
-            endpoint=resolved.get("databus"),
-            databusURIs=uris,
-            token=resolved.get("vault_token"),
-            databus_key=resolved.get("databus_key"),
-            all_versions=resolved.get("all_versions", False),
-            compression=resolved.get("convert_to") or resolved.get("compression"),
-            convert_format=resolved.get("format"),
-            graph_name=resolved.get("graph_name"),
-            base_uri=resolved.get("base_uri"),
-            graph_mode=resolved.get("graph_mode"),
-            user_agent=resolved.get("user_agent"),
-            validate_checksum=resolved.get("validate_checksum", False),
-            manifest_context=capture_context,
-        )
+        download_kwargs: Dict[str, Any] = {
+            "localDir": local_dir,
+            "endpoint": resolved.get("databus"),
+            "databusURIs": uris,
+            "token": resolved.get("vault_token"),
+            "databus_key": resolved.get("databus_key"),
+            "all_versions": resolved.get("all_versions", False),
+            "compression": resolved.get("convert_to") or resolved.get("compression"),
+            "convert_format": resolved.get("format"),
+            "graph_name": resolved.get("graph_name"),
+            "base_uri": resolved.get("base_uri"),
+            "graph_mode": resolved.get("graph_mode"),
+            "user_agent": resolved.get("user_agent"),
+            "validate_checksum": resolved.get("validate_checksum", False),
+            "manifest_context": capture_context,
+        }
+        if "max_retries" in resolved and resolved["max_retries"] is not None:
+            download_kwargs["max_retries"] = resolved["max_retries"]
+
+        api_download(**download_kwargs)
 
         new_entries = capture_context.files[files_before:]
         resolved_urls = [e["url"] for e in new_entries if e.get("status") == "success"]
@@ -103,12 +107,20 @@ class DownloadStep:
         """
         if not os.path.isdir(local_dir):
             return []
-        return sorted(
-            os.path.join(root, filename)
-            for root, _dirs, filenames in os.walk(local_dir)
-            for filename in filenames
-            if not filename.endswith(".graph") # skip .graph files, which are not part of the actual download
-        )
+        files = []
+        for root, dirs, filenames in os.walk(local_dir):
+            # Unfinished downloads are staged in PARTIAL_DIR/files and
+            # PARTIAL_DIR/meta and are not outputs. Files directly in a folder
+            # named PARTIAL_DIR are, e.g. the graphs of a converted
+            # ".databus-partial.nq".
+            if os.path.basename(root) == PARTIAL_DIR:
+                dirs[:] = [d for d in dirs if d not in ("files", "meta")]
+            files.extend(
+                os.path.join(root, filename)
+                for filename in filenames
+                if not filename.endswith(".graph") # skip .graph files, which are not part of the actual download
+            )
+        return sorted(files)
 
 
 class DeployStep:
