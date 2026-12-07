@@ -297,6 +297,17 @@ def test_workflow_outputs_exclude_unfinished_downloads(tmp_path):
     assert DownloadStep._collect_output_files(str(tmp_path)) == [str(tmp_path / "done.ttl")]
 
 
+def test_workflow_outputs_keep_graphs_converted_into_a_folder_named_like_staging(tmp_path):
+    from databusclient.workflow.steps import DownloadStep
+
+    _leave_partial(tmp_path)
+    # The graphs of a converted ".databus-partial.nq" go to ".databus-partial/".
+    graph = tmp_path / STAGING / "graph1.ttl"
+    graph.write_bytes(b"x")
+
+    assert DownloadStep._collect_output_files(str(tmp_path)) == [str(graph)]
+
+
 def test_staged_payload_named_like_metadata_survives_a_sibling_download(monkeypatch, tmp_path):
     # An interrupted download of data.ttl.json must not be wiped by a later download of data.ttl.
     (tmp_path / STAGING / "files").mkdir(parents=True)

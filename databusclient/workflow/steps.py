@@ -109,8 +109,12 @@ class DownloadStep:
             return []
         files = []
         for root, dirs, filenames in os.walk(local_dir):
-            # Unfinished downloads are staged in PARTIAL_DIR and are not outputs.
-            dirs[:] = [d for d in dirs if d != PARTIAL_DIR]
+            # Unfinished downloads are staged in PARTIAL_DIR/files and
+            # PARTIAL_DIR/meta and are not outputs. Files directly in a folder
+            # named PARTIAL_DIR are, e.g. the graphs of a converted
+            # ".databus-partial.nq".
+            if os.path.basename(root) == PARTIAL_DIR:
+                dirs[:] = [d for d in dirs if d not in ("files", "meta")]
             files.extend(
                 os.path.join(root, filename)
                 for filename in filenames
