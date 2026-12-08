@@ -263,6 +263,78 @@ def test_download_step_only_captures_entries_from_this_run(monkeypatch, tmp_path
     assert ctx.get_output("fetch", "output_urls") == ["https://example.org/b.ttl"]
 
 
+def _download_into(version_dir):
+    """Fake download writing data.ttl into localDir/<version_dir>, like the
+    account/group/artifact/version folders of download()."""
+
+    def fake_download(**kwargs):
+        target = os.path.join(kwargs["localDir"], version_dir)
+        os.makedirs(target, exist_ok=True)
+        with open(os.path.join(target, "data.ttl"), "w") as f:
+            f.write("data")
+
+    return fake_download
+
+
+def _run_fetch(local_dir, name="fetch"):
+    ctx = StepContext()
+    DownloadStep().run(
+        {"name": name, "command": "download", "uri": "x", "localdir": local_dir},
+        ctx,
+    )
+    return ctx.get_output(name, "output_files")
+
+
+def test_download_step_output_files_skip_older_version_from_previous_run(
+    monkeypatch, tmp_path
+):
+    old = tmp_path / "acc" / "grp" / "art" / "2026.11"
+    old.mkdir(parents=True)
+    (old / "data.ttl").write_text("old")
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.api_download",
+        _download_into(os.path.join("acc", "grp", "art", "2026.12")),
+    )
+
+    output = _run_fetch(str(tmp_path))
+
+    assert output == [str(tmp_path / "acc" / "grp" / "art" / "2026.12" / "data.ttl")]
+
+
+def test_download_step_output_files_keep_a_file_downloaded_again(
+    monkeypatch, tmp_path
+):
+    # Running the same version again overwrites the file: it is still output.
+    version = tmp_path / "acc" / "grp" / "art" / "2026.12"
+    version.mkdir(parents=True)
+    (version / "data.ttl").write_text("old")
+    os.utime(version / "data.ttl", ns=(0, 0))
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.api_download",
+        _download_into(os.path.join("acc", "grp", "art", "2026.12")),
+    )
+
+    output = _run_fetch(str(tmp_path))
+
+    assert output == [str(version / "data.ttl")]
+
+
+def test_download_steps_sharing_localdir_only_return_their_own_files(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.api_download", _download_into("first")
+    )
+    first = _run_fetch(str(tmp_path), name="first")
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.api_download", _download_into("second")
+    )
+    second = _run_fetch(str(tmp_path), name="second")
+
+    assert first == [str(tmp_path / "first" / "data.ttl")]
+    assert second == [str(tmp_path / "second" / "data.ttl")]
+
+
 def test_deploy_step_requires_fields():
     ctx = StepContext()
     step = DeployStep()
