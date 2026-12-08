@@ -171,3 +171,59 @@ def test_cookie_set_by_a_redirect_is_sent_on_the_next_hop(tmp_path):
 
     assert gets == [(True, "/file.ttl"), (False, "/start"), (False, "/file.ttl")]
     assert (tmp_path / "file.ttl").read_bytes() == content
+
+
+def test_cookie_deleted_by_a_later_redirect_is_not_sent(tmp_path):
+    """A redirect that expires a cookie must remove it from the following hops."""
+    content = b"<urn:s> <urn:p> <urn:o> .\n"
+    cookies_seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _route(self, send_body):
+            if send_body:
+                cookies_seen.append((self.path, self.headers.get("Cookie")))
+            if self.path == "/file.ttl" and self.headers["Host"].startswith("127.0.0.1"):
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{port}/login")
+                self.end_headers()
+            elif self.path == "/login":
+                self.send_response(302)
+                self.send_header("Set-Cookie", "session=old; Path=/")
+                self.send_header("Location", "/logout")
+                self.end_headers()
+            elif self.path == "/logout":
+                self.send_response(302)
+                self.send_header("Set-Cookie", "session=; Max-Age=0; Path=/")
+                self.send_header("Location", "/data.ttl")
+                self.end_headers()
+            elif self.headers.get("Cookie"):
+                self.send_response(400)
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(content)
+
+        def do_HEAD(self):
+            self._route(send_body=False)
+
+        def do_GET(self):
+            self._route(send_body=True)
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        port = server.server_port
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            _download_file(f"http://127.0.0.1:{port}/file.ttl", localDir=str(tmp_path))
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert cookies_seen[-1] == ("/data.ttl", None)
+    assert (tmp_path / "file.ttl").read_bytes() == content

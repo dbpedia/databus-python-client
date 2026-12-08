@@ -7,10 +7,10 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
-from http.cookiejar import CookieJar
 from urllib.parse import urljoin, urlparse
 
 import requests
+from requests.cookies import extract_cookies_to_jar
 from SPARQLWrapper import JSON, SPARQLWrapper
 from tqdm import tqdm
 from datetime import datetime, timezone
@@ -458,9 +458,10 @@ def _get_with_scoped_credentials(url, headers, credentials, credential_host):
             allow_redirects=False,
             timeout=30,
         )
-        hop_cookies = getattr(response, "cookies", None)
-        if isinstance(hop_cookies, CookieJar):
-            cookies.update(hop_cookies)
+        if isinstance(response, requests.Response):
+            # Apply this hop's Set-Cookie headers to the shared jar, including
+            # deletions (an expired cookie must not be sent on later hops).
+            extract_cookies_to_jar(cookies, response.request, response.raw)
         location = response.headers.get("Location")
         if response.status_code not in _REDIRECT_STATUSES or not location:
             return response, url
