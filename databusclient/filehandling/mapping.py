@@ -14,6 +14,8 @@ Data loss and quasi-equality:
     alongside the CSV to preserve this information. When converting back (CSV -> RDF), if the
     companion file is present, datatypes and language tags are restored for full lossless
     round trips. Without the companion file, all values are restored as plain xsd:string.
+    The companion file also marks predicates whose objects are IRIs other than http(s)
+    (e.g. mailto: or urn:), so that these come back as URIs rather than literals.
 
     Note: a string literal whose lexical value itself looks like a URI (e.g. a literal
     "http://example.com/text") cannot be distinguished from an actual URI reference in
@@ -36,6 +38,7 @@ Per-predicate metadata granularity:
 
 import json
 import os
+import re
 
 from rdflib import BNode, Dataset, Graph, Literal, URIRef
 from rdflib.namespace import XSD
@@ -54,6 +57,9 @@ from databusclient.filehandling.format import (
 _triple_handler = TripleHandler()
 _quad_handler = QuadHandler()
 _tsd_handler = TSDHandler()
+
+# An absolute IRI such as "mailto:alice@example.org" or "urn:isbn:0451450523"
+_ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:\S*$")
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +278,10 @@ def convert_rdf_to_csv(
                 column_metadata[pred] = {"datatype": str(o.datatype)}
             elif o.language:
                 column_metadata[pred] = {"language": str(o.language)}
+        elif isinstance(o, URIRef) and not str(o).startswith(("http://", "https://")):
+            # Only http(s) values are read back as URIs by default, so mark the
+            # predicate of other IRIs (mailto:, urn:, ...) to keep them URIs
+            column_metadata[pred] = {"node": "uri"}
 
         if subj not in subjects:
             subjects[subj] = {}
@@ -443,6 +453,10 @@ def _build_object(value: str, meta: dict):
 
     # URI
     if value.startswith("http://") or value.startswith("https://"):
+        return URIRef(value)
+
+    # Other IRI (mailto:, urn:, ...) in a column the companion file marks as URIs
+    if meta.get("node") == "uri" and _ABSOLUTE_IRI.match(value):
         return URIRef(value)
 
     # Literal with datatype from companion file

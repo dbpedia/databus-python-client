@@ -519,6 +519,41 @@ class TestRoundTrips:
                 "reconstructed graph is not isomorphic to original"
             )
 
+    def test_triple_to_csv_to_triple_round_trip_keeps_non_http_iris(self):
+        """IRIs other than http(s), like mailto: and urn:, must come back as URIs."""
+        source_nt = (
+            "<https://example.org/data/alice> <http://xmlns.com/foaf/0.1/mbox> "
+            "<mailto:alice@example.org> .\n"
+            "<https://example.org/data/alice> <http://www.w3.org/2002/07/owl#sameAs> "
+            "<urn:isbn:0451450523> .\n"
+            "<https://example.org/data/bob> <http://www.w3.org/2002/07/owl#sameAs> "
+            "<https://example.org/data/robert> .\n"
+            "<https://example.org/data/alice> <http://example.org/note> \"see: urn:x\" .\n"
+            # A literal in the same column as mailto: IRIs stays a literal
+            "<https://example.org/data/bob> <http://xmlns.com/foaf/0.1/mbox> "
+            "\"contact: see website\" .\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = os.path.join(tmpdir, "input.nt")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(source_nt)
+            g_original = triple_handler.read(source, "ntriples")
+
+            csv_path = os.path.join(tmpdir, "output.csv")
+            convert_rdf_to_csv(source, csv_path, "ntriples", "csv")
+
+            nt_path = os.path.join(tmpdir, "roundtrip.nt")
+            convert_csv_to_rdf(
+                csv_path, nt_path, "csv", "ntriples",
+                base_uri="https://example.org/data/"
+            )
+
+            g_roundtrip = triple_handler.read(nt_path, "ntriples")
+            assert g_original.isomorphic(g_roundtrip), (
+                "Triple -> CSV -> Triple round trip turned non-http IRIs into literals"
+            )
+
     def test_triple_to_tsv_to_triple_round_trip_with_companion(self):
         """Triple -> TSV -> Triple: with companion file, reconstruction must be isomorphic."""
         source = resource("sample.ttl")
