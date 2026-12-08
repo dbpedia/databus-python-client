@@ -263,25 +263,17 @@ def convert_rdf_to_csv(
 
     # Group objects by (subject, predicate)
     subjects: dict = {}
-    # column_metadata: predicate URI -> {datatype: ...} or {language: ...}
-    # Only the LAST seen value's metadata is stored per predicate (see
-    # module docstring on per-predicate metadata granularity).
+    # column_metadata: predicate URI -> {datatype: ...} or {language: ...},
+    # plus {node: "uri"} when the predicate has non-http IRI objects. Only the
+    # LAST seen datatype or language is stored per predicate (see module
+    # docstring on per-predicate metadata granularity).
     column_metadata: dict = {}
 
     for s, p, o in g:
         subj = _term_to_str(s)
         pred = str(p)
 
-        # Collect datatype/language metadata for companion file
-        if isinstance(o, Literal):
-            if o.datatype and str(o.datatype) != str(XSD.string):
-                column_metadata[pred] = {"datatype": str(o.datatype)}
-            elif o.language:
-                column_metadata[pred] = {"language": str(o.language)}
-        elif isinstance(o, URIRef) and not str(o).startswith(("http://", "https://")):
-            # Only http(s) values are read back as URIs by default, so mark the
-            # predicate of other IRIs (mailto:, urn:, ...) to keep them URIs
-            column_metadata[pred] = {"node": "uri"}
+        _record_object_metadata(column_metadata, pred, o)
 
         if subj not in subjects:
             subjects[subj] = {}
@@ -437,6 +429,30 @@ def convert_csv_to_rdf(
     )
 
 
+def _record_object_metadata(column_metadata: dict, pred: str, obj) -> None:
+    """Record in the companion metadata what an object needs to be read back.
+
+    A datatype or language tag is stored per predicate, the last one seen winning.
+    The ``node: uri`` marker for IRIs other than http(s) (mailto:, urn:, ...) is
+    kept next to it, so a predicate with both kinds of object restores both,
+    whatever order the graph yields them in.
+    """
+    meta = column_metadata.get(pred, {})
+    if isinstance(obj, Literal):
+        if obj.datatype and str(obj.datatype) != str(XSD.string):
+            meta.pop("language", None)
+            meta["datatype"] = str(obj.datatype)
+        elif obj.language:
+            meta.pop("datatype", None)
+            meta["language"] = str(obj.language)
+    elif isinstance(obj, URIRef) and not str(obj).startswith(("http://", "https://")):
+        # Only http(s) values are read back as URIs by default, so mark the
+        # predicate of other IRIs to keep them URIs
+        meta["node"] = "uri"
+    if meta:
+        column_metadata[pred] = meta
+
+
 def _build_object(value: str, meta: dict):
     """Build an RDF object term from a CSV cell string and metadata.
 
@@ -527,11 +543,7 @@ def convert_quads_to_csv(
             pred = str(p)
             key = (subj, graph_id)
 
-            if isinstance(o, Literal):
-                if o.datatype and str(o.datatype) != str(XSD.string):
-                    column_metadata[pred] = {"datatype": str(o.datatype)}
-                elif o.language:
-                    column_metadata[pred] = {"language": str(o.language)}
+            _record_object_metadata(column_metadata, pred, o)
 
             if key not in rows_map:
                 rows_map[key] = {}

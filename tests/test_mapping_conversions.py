@@ -28,6 +28,7 @@ from databusclient.filehandling.mapping import (
     convert_rdf_to_csv,
     convert_csv_to_rdf,
     convert_quads_to_csv,
+    _record_object_metadata,
 )
 
 triple_handler = TripleHandler()
@@ -685,6 +686,107 @@ class TestRoundTrips:
                     f"Original had {len(g_original_named)} triple(s), "
                     f"reconstructed has {len(g_merged_named)} triple(s)."
                 )
+
+class TestCompanionMetadata:
+    """The URI marker and the literal metadata of a predicate don't overwrite each other."""
+
+    MBOX = "http://xmlns.com/foaf/0.1/mbox"
+
+    @pytest.mark.parametrize("uri_first", [True, False])
+    def test_uri_marker_and_language_survive_either_order(self, uri_first):
+        from rdflib import Literal, URIRef
+
+        objects = [URIRef("mailto:alice@example.org"), Literal("bonjour", lang="fr")]
+        if not uri_first:
+            objects.reverse()
+
+        column_metadata: dict = {}
+        for obj in objects:
+            _record_object_metadata(column_metadata, self.MBOX, obj)
+
+        assert column_metadata == {self.MBOX: {"node": "uri", "language": "fr"}}
+
+    @pytest.mark.parametrize("uri_first", [True, False])
+    def test_uri_marker_and_datatype_survive_either_order(self, uri_first):
+        from rdflib import Literal, URIRef
+        from rdflib.namespace import XSD
+
+        objects = [URIRef("urn:isbn:0451450523"), Literal("7", datatype=XSD.integer)]
+        if not uri_first:
+            objects.reverse()
+
+        column_metadata: dict = {}
+        for obj in objects:
+            _record_object_metadata(column_metadata, self.MBOX, obj)
+
+        assert column_metadata == {
+            self.MBOX: {"node": "uri", "datatype": str(XSD.integer)}
+        }
+
+    def test_later_datatype_replaces_language(self):
+        """Datatype and language stay one-or-the-other, the last one seen winning."""
+        from rdflib import Literal
+        from rdflib.namespace import XSD
+
+        column_metadata: dict = {}
+        _record_object_metadata(column_metadata, self.MBOX, Literal("a", lang="fr"))
+        _record_object_metadata(column_metadata, self.MBOX, Literal("1", datatype=XSD.integer))
+
+        assert column_metadata == {self.MBOX: {"datatype": str(XSD.integer)}}
+
+    def test_plain_objects_add_no_entry(self):
+        from rdflib import Literal, URIRef
+
+        column_metadata: dict = {}
+        _record_object_metadata(column_metadata, self.MBOX, Literal("plain"))
+        _record_object_metadata(column_metadata, self.MBOX, URIRef("https://example.org/x"))
+
+        assert column_metadata == {}
+
+    def test_round_trip_keeps_a_mailto_iri_and_a_language_tag_of_one_predicate(self):
+        source_nt = (
+            "<https://example.org/data/alice> <http://xmlns.com/foaf/0.1/mbox> "
+            "<mailto:alice@example.org> .\n"
+            "<https://example.org/data/bob> <http://xmlns.com/foaf/0.1/mbox> "
+            "\"bonjour\"@fr .\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = os.path.join(tmpdir, "input.nt")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(source_nt)
+            g_original = triple_handler.read(source, "ntriples")
+
+            csv_path = os.path.join(tmpdir, "output.csv")
+            convert_rdf_to_csv(source, csv_path, "ntriples", "csv")
+
+            nt_path = os.path.join(tmpdir, "roundtrip.nt")
+            convert_csv_to_rdf(
+                csv_path, nt_path, "csv", "ntriples",
+                base_uri="https://example.org/data/"
+            )
+
+            g_roundtrip = triple_handler.read(nt_path, "ntriples")
+            assert g_original.isomorphic(g_roundtrip)
+
+    def test_quads_companion_marks_non_http_iris(self):
+        source_nq = (
+            "<https://example.org/data/alice> <http://xmlns.com/foaf/0.1/mbox> "
+            "<mailto:alice@example.org> <https://example.org/graph/people> .\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = os.path.join(tmpdir, "input.nq")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(source_nq)
+            out = os.path.join(tmpdir, "output.csv")
+            convert_quads_to_csv(source, out, "nquads", "csv")
+
+            with open(out + ".meta.json", encoding="utf-8") as f:
+                columns = json.load(f)["columns"]
+
+            assert columns[self.MBOX] == {"node": "uri"}
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
