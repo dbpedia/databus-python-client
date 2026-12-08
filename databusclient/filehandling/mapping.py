@@ -58,8 +58,10 @@ _triple_handler = TripleHandler()
 _quad_handler = QuadHandler()
 _tsd_handler = TSDHandler()
 
-# An absolute IRI such as "mailto:alice@example.org" or "urn:isbn:0451450523"
-_ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:\S*$")
+# An absolute IRI such as "mailto:alice@example.org" or "urn:isbn:0451450523".
+# Only ASCII whitespace ends it: IRIs may contain characters such as U+00A0
+# that Unicode-aware \S would reject (RFC 3987, section 2.2).
+_ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:\S*$", re.ASCII)
 
 
 # ---------------------------------------------------------------------------

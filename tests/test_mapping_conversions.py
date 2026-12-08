@@ -29,6 +29,7 @@ from databusclient.filehandling.mapping import (
     convert_csv_to_rdf,
     convert_quads_to_csv,
     _record_object_metadata,
+    _build_object,
 )
 
 triple_handler = TripleHandler()
@@ -768,6 +769,35 @@ class TestCompanionMetadata:
 
             g_roundtrip = triple_handler.read(nt_path, "ntriples")
             assert g_original.isomorphic(g_roundtrip)
+
+    def test_iri_with_a_no_break_space_is_read_back_as_a_uri(self):
+        """U+00A0 is allowed in an IRI (RFC 3987); it must not turn the IRI into a literal."""
+        from rdflib import Literal, URIRef
+
+        iri = "urn:x:a\u00a0b"
+        source_nt = (
+            "<https://example.org/data/alice> <http://www.w3.org/2002/07/owl#sameAs> "
+            "<urn:x:a\\u00A0b> .\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = os.path.join(tmpdir, "input.nt")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(source_nt)
+            csv_path = os.path.join(tmpdir, "output.csv")
+            convert_rdf_to_csv(source, csv_path, "ntriples", "csv")
+
+            with open(csv_path + ".meta.json", encoding="utf-8") as f:
+                meta = json.load(f)["columns"]["http://www.w3.org/2002/07/owl#sameAs"]
+            rows = tsd_handler.read(csv_path, "csv")
+
+        assert meta == {"node": "uri"}
+        assert iri in rows[1]
+        # rdflib's N-Triples parser rejects a raw U+00A0 in an IRI, so check the
+        # CSV -> RDF step on the cell itself rather than through an .nt file
+        assert _build_object(iri, meta) == URIRef(iri)
+        # An ordinary space still ends an IRI
+        assert isinstance(_build_object("urn:x:a b", meta), Literal)
 
     def test_quads_companion_marks_non_http_iris(self):
         source_nq = (
