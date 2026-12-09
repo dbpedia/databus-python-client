@@ -68,6 +68,9 @@ class DownloadStep:
 
         capture_context = context.manifest_context or ManifestContext(command="download")
         files_before = len(capture_context.files)
+        # Files already in local_dir before this run (e.g. an older version
+        # downloaded by a previous run) are not output of this step.
+        times_before = self._file_times(local_dir)
 
         api_download(
             localDir=local_dir,
@@ -89,9 +92,29 @@ class DownloadStep:
         new_entries = capture_context.files[files_before:]
         resolved_urls = [e["url"] for e in new_entries if e.get("status") == "success"]
 
-        output_files = self._collect_output_files(local_dir)
+        # Keep only the files that are new or were written again in this run.
+        times_after = self._file_times(local_dir)
+        output_files = [
+            path
+            for path, mtime in times_after.items()
+            if times_before.get(path) != mtime
+        ]
         context.set_output(name, "output_files", output_files)
         context.set_output(name, "output_urls", resolved_urls)
+
+    @staticmethod
+    def _file_times(local_dir: str) -> dict:
+        """Last modification time of each file in local_dir, by path.
+
+        A broken symlink (target missing) is left out instead of failing.
+        """
+        times = {}
+        for path in DownloadStep._collect_output_files(local_dir):
+            try:
+                times[path] = os.stat(path).st_mtime_ns
+            except FileNotFoundError:
+                continue
+        return times
 
     @staticmethod
     def _collect_output_files(local_dir: str) -> list:
