@@ -28,13 +28,9 @@ TEST_COLLECTION = (
 )
 
 
-class FakeHeadResp:
-    status_code = 200
-    headers = {}
-
-
 class FakeGetResp:
     status_code = 200
+    url = None
 
     def __init__(self, content: bytes):
         self.content = content
@@ -48,7 +44,6 @@ class FakeGetResp:
 
 
 def _mock_download(monkeypatch, contents_by_url):
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeHeadResp())
     monkeypatch.setattr(
         "requests.get",
         lambda url, *a, **k: FakeGetResp(contents_by_url[url]),
@@ -75,13 +70,13 @@ def test_404_records_failed_manifest_entry(monkeypatch):
 
     class FakeGetResp:
         status_code = 404
+        url = None
         headers = {"content-length": "0"}
 
         def raise_for_status(self):
             import requests
             raise requests.exceptions.HTTPError(response=self)
 
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeHeadResp())
     monkeypatch.setattr("requests.get", lambda *a, **k: FakeGetResp())
 
     ctx = ManifestContext(command="download")
@@ -138,6 +133,7 @@ def test_failed_download_does_not_create_graph_sidecar(monkeypatch, tmp_path):
 
     class FakeGet404Resp:
         status_code = 404
+        url = None
         headers = {"content-length": "0"}
 
         def raise_for_status(self):
@@ -145,7 +141,6 @@ def test_failed_download_does_not_create_graph_sidecar(monkeypatch, tmp_path):
 
             raise requests.exceptions.HTTPError(response=self)
 
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeHeadResp())
     monkeypatch.setattr("requests.get", lambda *a, **k: FakeGet404Resp())
 
     dl._download_file(
@@ -199,7 +194,7 @@ def test_cli_manifest_records_graph_mode(monkeypatch, tmp_path):
 
 def test_cli_reports_redirected_download_timeout_without_traceback(monkeypatch):
     request = requests.Request(
-        "HEAD", "https://data.dbpedia.org/repo/example/data.ttl"
+        "GET", "https://data.dbpedia.org/repo/example/data.ttl"
     ).prepare()
 
     def timeout(**_kwargs):
