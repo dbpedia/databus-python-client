@@ -14,6 +14,8 @@ Data loss and quasi-equality:
     alongside the CSV to preserve this information. When converting back (CSV -> RDF), if the
     companion file is present, datatypes and language tags are restored for full lossless
     round trips. Without the companion file, all values are restored as plain xsd:string.
+    The companion file also marks predicates whose objects are IRIs other than http(s)
+    (e.g. mailto: or urn:), so that these come back as URIs rather than literals.
 
     Note: a string literal whose lexical value itself looks like a URI (e.g. a literal
     "http://example.com/text") cannot be distinguished from an actual URI reference in
@@ -36,6 +38,7 @@ Per-predicate metadata granularity:
 
 import json
 import os
+import re
 
 from rdflib import BNode, Dataset, Graph, Literal, URIRef
 from rdflib.namespace import XSD
@@ -54,6 +57,11 @@ from databusclient.filehandling.format import (
 _triple_handler = TripleHandler()
 _quad_handler = QuadHandler()
 _tsd_handler = TSDHandler()
+
+# An absolute IRI such as "mailto:alice@example.org" or "urn:isbn:0451450523".
+# Only ASCII whitespace ends it: IRIs may contain characters such as U+00A0
+# that Unicode-aware \S would reject (RFC 3987, section 2.2).
+_ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:\S*$", re.ASCII)
 
 
 # ---------------------------------------------------------------------------
@@ -257,21 +265,17 @@ def convert_rdf_to_csv(
 
     # Group objects by (subject, predicate)
     subjects: dict = {}
-    # column_metadata: predicate URI -> {datatype: ...} or {language: ...}
-    # Only the LAST seen value's metadata is stored per predicate (see
-    # module docstring on per-predicate metadata granularity).
+    # column_metadata: predicate URI -> {datatype: ...} or {language: ...},
+    # plus {node: "uri"} when the predicate has non-http IRI objects. Only the
+    # LAST seen datatype or language is stored per predicate (see module
+    # docstring on per-predicate metadata granularity).
     column_metadata: dict = {}
 
     for s, p, o in g:
         subj = _term_to_str(s)
         pred = str(p)
 
-        # Collect datatype/language metadata for companion file
-        if isinstance(o, Literal):
-            if o.datatype and str(o.datatype) != str(XSD.string):
-                column_metadata[pred] = {"datatype": str(o.datatype)}
-            elif o.language:
-                column_metadata[pred] = {"language": str(o.language)}
+        _record_object_metadata(column_metadata, pred, o)
 
         if subj not in subjects:
             subjects[subj] = {}
@@ -427,6 +431,30 @@ def convert_csv_to_rdf(
     )
 
 
+def _record_object_metadata(column_metadata: dict, pred: str, obj) -> None:
+    """Record in the companion metadata what an object needs to be read back.
+
+    A datatype or language tag is stored per predicate, the last one seen winning.
+    The ``node: uri`` marker for IRIs other than http(s) (mailto:, urn:, ...) is
+    kept next to it, so a predicate with both kinds of object restores both,
+    whatever order the graph yields them in.
+    """
+    meta = column_metadata.get(pred, {})
+    if isinstance(obj, Literal):
+        if obj.datatype and str(obj.datatype) != str(XSD.string):
+            meta.pop("language", None)
+            meta["datatype"] = str(obj.datatype)
+        elif obj.language:
+            meta.pop("datatype", None)
+            meta["language"] = str(obj.language)
+    elif isinstance(obj, URIRef) and not str(obj).startswith(("http://", "https://")):
+        # Only http(s) values are read back as URIs by default, so mark the
+        # predicate of other IRIs to keep them URIs
+        meta["node"] = "uri"
+    if meta:
+        column_metadata[pred] = meta
+
+
 def _build_object(value: str, meta: dict):
     """Build an RDF object term from a CSV cell string and metadata.
 
@@ -443,6 +471,10 @@ def _build_object(value: str, meta: dict):
 
     # URI
     if value.startswith("http://") or value.startswith("https://"):
+        return URIRef(value)
+
+    # Other IRI (mailto:, urn:, ...) in a column the companion file marks as URIs
+    if meta.get("node") == "uri" and _ABSOLUTE_IRI.match(value):
         return URIRef(value)
 
     # Literal with datatype from companion file
@@ -513,11 +545,7 @@ def convert_quads_to_csv(
             pred = str(p)
             key = (subj, graph_id)
 
-            if isinstance(o, Literal):
-                if o.datatype and str(o.datatype) != str(XSD.string):
-                    column_metadata[pred] = {"datatype": str(o.datatype)}
-                elif o.language:
-                    column_metadata[pred] = {"language": str(o.language)}
+            _record_object_metadata(column_metadata, pred, o)
 
             if key not in rows_map:
                 rows_map[key] = {}
