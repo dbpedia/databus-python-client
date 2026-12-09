@@ -335,6 +335,20 @@ def test_download_steps_sharing_localdir_only_return_their_own_files(
     assert second == [str(tmp_path / "second" / "data.ttl")]
 
 
+def test_download_step_ignores_a_broken_symlink_in_localdir(monkeypatch, tmp_path):
+    try:
+        os.symlink(tmp_path / "missing.ttl", tmp_path / "link.ttl")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.api_download", _download_into("v1")
+    )
+
+    output = _run_fetch(str(tmp_path))
+
+    assert output == [str(tmp_path / "v1" / "data.ttl")]
+
+
 def test_deploy_step_requires_fields():
     ctx = StepContext()
     step = DeployStep()

@@ -104,11 +104,17 @@ class DownloadStep:
 
     @staticmethod
     def _file_times(local_dir: str) -> dict:
-        """Last modification time of each file in local_dir, by path."""
-        return {
-            path: os.stat(path).st_mtime_ns
-            for path in DownloadStep._collect_output_files(local_dir)
-        }
+        """Last modification time of each file in local_dir, by path.
+
+        A broken symlink (target missing) is left out instead of failing.
+        """
+        times = {}
+        for path in DownloadStep._collect_output_files(local_dir):
+            try:
+                times[path] = os.stat(path).st_mtime_ns
+            except FileNotFoundError:
+                continue
+        return times
 
     @staticmethod
     def _collect_output_files(local_dir: str) -> list:
