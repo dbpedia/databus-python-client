@@ -90,6 +90,7 @@ def _join_cell_values(values) -> str:
 
     A '|' or '\' inside a value is escaped with a backslash, so that
     _split_cell_values() gets back the same values on the round trip.
+    The writers mark this in the companion file ("escaped_values": true).
     """
     return "|".join(
         v.replace("\\", "\\\\").replace("|", "\\|") for v in values
@@ -100,8 +101,9 @@ def _split_cell_values(cell: str) -> list:
     r"""Split a CSV cell written by _join_cell_values() into its values.
 
     Only an unescaped '|' separates values, and '\|' and '\\' become '|'
-    and '\' again. Any other backslash is kept as it is, so cells written
-    before this escaping existed are read the same way as before.
+    and '\' again. Any other backslash is kept as it is. Only used when the
+    companion file says the values are escaped; other files are split on
+    every '|' as before.
     """
     values = []
     current = []
@@ -331,7 +333,11 @@ def convert_rdf_to_csv(
     # Write companion metadata file
     companion_file = output_file + ".meta.json"
     with open(companion_file, "w", encoding="utf-8") as f:
-        json.dump({"columns": column_metadata}, f, indent=2)
+        json.dump(
+            {"columns": column_metadata, "escaped_values": True},
+            f,
+            indent=2,
+        )
 
     print(f"Converted RDF -> {output_format.upper()}: {os.path.basename(output_file)}")
     print(f"Companion metadata: {os.path.basename(companion_file)}")
@@ -410,10 +416,12 @@ def convert_csv_to_rdf(
     # Load companion metadata if present
     companion_path = input_file + ".meta.json"
     column_metadata: dict = {}
+    escaped_values = False
     if os.path.exists(companion_path):
         with open(companion_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
             column_metadata = meta.get("columns", {})
+            escaped_values = meta.get("escaped_values", False)
         print(f"Loaded companion metadata: {os.path.basename(companion_path)}")
     else:
         print(
@@ -449,8 +457,13 @@ def convert_csv_to_rdf(
             predicate = URIRef(pred_uri)
             meta = column_metadata.get(pred_uri, {})
 
-            # Split multi-valued cells
-            for val in _split_cell_values(cell):
+            # Split multi-valued cells. Files written before values were
+            # escaped have no "escaped_values" flag: split them as before.
+            if escaped_values:
+                values = _split_cell_values(cell)
+            else:
+                values = cell.split("|")
+            for val in values:
                 val = val.strip()
                 if not val:
                     continue
@@ -578,7 +591,11 @@ def convert_quads_to_csv(
 
     companion_file = output_file + ".meta.json"
     with open(companion_file, "w", encoding="utf-8") as f:
-        json.dump({"columns": column_metadata}, f, indent=2)
+        json.dump(
+            {"columns": column_metadata, "escaped_values": True},
+            f,
+            indent=2,
+        )
 
     print(
         f"Converted {input_format} -> {output_format.upper()} "

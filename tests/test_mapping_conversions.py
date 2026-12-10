@@ -521,8 +521,46 @@ class TestPipeInValues:
         assert _split_cell_values(_join_cell_values(values)) == values
 
     def test_unescaped_backslash_is_kept(self):
-        """Cells written before escaping existed are read as before."""
+        """A backslash that does not escape '|' or '\\' is kept."""
         assert _split_cell_values("C:\\data|x") == ["C:\\data", "x"]
+
+    def test_companion_marks_escaped_values(self):
+        """Triple -> CSV writes "escaped_values": true to the companion."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "in.nt")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(self.NT)
+            csv_path = os.path.join(tmpdir, "out.csv")
+            convert_rdf_to_csv(src, csv_path, "ntriples", "csv")
+
+            with open(csv_path + ".meta.json", encoding="utf-8") as f:
+                assert json.load(f)["escaped_values"] is True
+
+    @pytest.mark.parametrize("with_companion", [True, False])
+    def test_older_csv_is_split_as_before(self, with_companion):
+        """A CSV without the "escaped_values" flag (written before values
+        were escaped, or without a companion) is split on every '|', so
+        '\\\\' and '\\|' in it keep their old meaning.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_path = os.path.join(tmpdir, "old.csv")
+            with open(csv_path, "w", encoding="utf-8") as f:
+                f.write("resource,http://ex.org/p\n")
+                f.write("http://ex.org/s,\\\\server|a\\|b\n")
+            if with_companion:
+                with open(csv_path + ".meta.json", "w", encoding="utf-8") as f:
+                    json.dump({"columns": {}}, f)
+            nt_path = os.path.join(tmpdir, "back.nt")
+
+            convert_csv_to_rdf(
+                csv_path, nt_path, "csv", "ntriples",
+                base_uri="http://ex.org/"
+            )
+
+            g = triple_handler.read(nt_path, "ntriples")
+            assert {str(o) for o in g.objects()} == {
+                "\\\\server", "a\\", "b"
+            }
 
 
 # ---------------------------------------------------------------------------
