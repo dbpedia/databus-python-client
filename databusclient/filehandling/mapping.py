@@ -85,6 +85,45 @@ def _term_to_str(term) -> str:
     return str(term)
 
 
+def _join_cell_values(values) -> str:
+    r"""Join the values of one CSV cell, separated by '|'.
+
+    A '|' or '\' inside a value is escaped with a backslash, so that
+    _split_cell_values() gets back the same values on the round trip.
+    The writers mark this in the companion file ("escaped_values": true).
+    """
+    return "|".join(
+        v.replace("\\", "\\\\").replace("|", "\\|") for v in values
+    )
+
+
+def _split_cell_values(cell: str) -> list:
+    r"""Split a CSV cell written by _join_cell_values() into its values.
+
+    Only an unescaped '|' separates values, and '\|' and '\\' become '|'
+    and '\' again. Any other backslash is kept as it is. Only used when the
+    companion file says the values are escaped; other files are split on
+    every '|' as before.
+    """
+    values = []
+    current = []
+    i = 0
+    while i < len(cell):
+        ch = cell[i]
+        if ch == "\\" and i + 1 < len(cell) and cell[i + 1] in "|\\":
+            current.append(cell[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            values.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    values.append("".join(current))
+    return values
+
+
 # ---------------------------------------------------------------------------
 # Direction 1 — Triple -> Quad
 # ---------------------------------------------------------------------------
@@ -234,7 +273,8 @@ def convert_rdf_to_csv(
     Each unique RDF subject becomes one row. Each unique predicate becomes
     a column header (full predicate URI). Object values fill the cells.
     Multi-valued predicates are pipe-separated (|) to enable unambiguous
-    splitting on round trip.
+    splitting on round trip. A '|' or backslash inside a value is escaped
+    with a backslash.
 
     A companion .meta.json file is generated alongside the output file
     to preserve RDF datatype and language tag information, enabling
@@ -285,7 +325,7 @@ def convert_rdf_to_csv(
         row = [subj]
         for pred in predicates:
             values = pred_map.get(pred, [])
-            row.append("|".join(values))
+            row.append(_join_cell_values(values))
         rows.append(row)
 
     _tsd_handler.write(rows, output_file, output_format)
@@ -293,7 +333,11 @@ def convert_rdf_to_csv(
     # Write companion metadata file
     companion_file = output_file + ".meta.json"
     with open(companion_file, "w", encoding="utf-8") as f:
-        json.dump({"columns": column_metadata}, f, indent=2)
+        json.dump(
+            {"columns": column_metadata, "escaped_values": True},
+            f,
+            indent=2,
+        )
 
     print(f"Converted RDF -> {output_format.upper()}: {os.path.basename(output_file)}")
     print(f"Companion metadata: {os.path.basename(companion_file)}")
@@ -372,10 +416,12 @@ def convert_csv_to_rdf(
     # Load companion metadata if present
     companion_path = input_file + ".meta.json"
     column_metadata: dict = {}
+    escaped_values = False
     if os.path.exists(companion_path):
         with open(companion_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
             column_metadata = meta.get("columns", {})
+            escaped_values = meta.get("escaped_values", False)
         print(f"Loaded companion metadata: {os.path.basename(companion_path)}")
     else:
         print(
@@ -411,8 +457,13 @@ def convert_csv_to_rdf(
             predicate = URIRef(pred_uri)
             meta = column_metadata.get(pred_uri, {})
 
-            # Split multi-valued cells
-            for val in cell.split("|"):
+            # Split multi-valued cells. Files written before values were
+            # escaped have no "escaped_values" flag: split them as before.
+            if escaped_values:
+                values = _split_cell_values(cell)
+            else:
+                values = cell.split("|")
+            for val in values:
                 val = val.strip()
                 if not val:
                     continue
@@ -533,14 +584,18 @@ def convert_quads_to_csv(
         row = [subj, graph_id]
         for pred in all_predicates:
             values = pred_map.get(pred, [])
-            row.append("|".join(values))
+            row.append(_join_cell_values(values))
         rows.append(row)
 
     _tsd_handler.write(rows, output_file, output_format)
 
     companion_file = output_file + ".meta.json"
     with open(companion_file, "w", encoding="utf-8") as f:
-        json.dump({"columns": column_metadata}, f, indent=2)
+        json.dump(
+            {"columns": column_metadata, "escaped_values": True},
+            f,
+            indent=2,
+        )
 
     print(
         f"Converted {input_format} -> {output_format.upper()} "

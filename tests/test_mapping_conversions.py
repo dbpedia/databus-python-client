@@ -453,6 +453,117 @@ class TestQuadsToCSV:
             assert len(rows) > 1
 
 # ---------------------------------------------------------------------------
+# Multi-valued cells: '|' and '\' inside a value
+# ---------------------------------------------------------------------------
+
+from databusclient.filehandling.mapping import (  # noqa: E402
+    _join_cell_values,
+    _split_cell_values,
+)
+
+
+class TestPipeInValues:
+
+    NT = (
+        '<http://ex.org/s> <http://ex.org/title> "Rock|Pop" .\n'
+        '<http://ex.org/s> <http://ex.org/title> "Jazz" .\n'
+        '<http://ex.org/s> <http://ex.org/path> "C:\\\\data\\\\a|b" .\n'
+        '<http://ex.org/s> <http://ex.org/end> "ends with \\\\" .\n'
+    )
+
+    def test_triple_to_csv_to_triple_keeps_pipe_in_value(self):
+        """A '|' or '\\' inside a literal survives Triple -> CSV -> Triple."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "in.nt")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(self.NT)
+            csv_path = os.path.join(tmpdir, "out.csv")
+            nt_path = os.path.join(tmpdir, "back.nt")
+
+            convert_rdf_to_csv(src, csv_path, "ntriples", "csv")
+            convert_csv_to_rdf(
+                csv_path, nt_path, "csv", "ntriples",
+                base_uri="http://ex.org/"
+            )
+
+            g_original = triple_handler.read(src, "ntriples")
+            g_roundtrip = triple_handler.read(nt_path, "ntriples")
+            assert len(g_original) == 4
+            assert g_original.isomorphic(g_roundtrip)
+
+    def test_quads_to_csv_escapes_pipe_in_value(self):
+        """Quad -> CSV escapes a '|' inside a value like Triple -> CSV."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "in.nq")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(
+                    '<http://ex.org/s> <http://ex.org/title> "Rock|Pop" '
+                    '<http://ex.org/g> .\n'
+                )
+            out = os.path.join(tmpdir, "out.csv")
+            convert_quads_to_csv(src, out, "nquads", "csv")
+
+            rows = tsd_handler.read(out, "csv")
+            col = rows[0].index("http://ex.org/title")
+            assert _split_cell_values(rows[1][col]) == ["Rock|Pop"]
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            ["a"],
+            ["a", "b"],
+            ["a|b", "c"],
+            ["a\\", "b"],
+            ["\\|", "|", "\\"],
+        ],
+    )
+    def test_join_then_split_gives_same_values(self, values):
+        assert _split_cell_values(_join_cell_values(values)) == values
+
+    def test_unescaped_backslash_is_kept(self):
+        """A backslash that does not escape '|' or '\\' is kept."""
+        assert _split_cell_values("C:\\data|x") == ["C:\\data", "x"]
+
+    def test_companion_marks_escaped_values(self):
+        """Triple -> CSV writes "escaped_values": true to the companion."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "in.nt")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(self.NT)
+            csv_path = os.path.join(tmpdir, "out.csv")
+            convert_rdf_to_csv(src, csv_path, "ntriples", "csv")
+
+            with open(csv_path + ".meta.json", encoding="utf-8") as f:
+                assert json.load(f)["escaped_values"] is True
+
+    @pytest.mark.parametrize("with_companion", [True, False])
+    def test_older_csv_is_split_as_before(self, with_companion):
+        """A CSV without the "escaped_values" flag (written before values
+        were escaped, or without a companion) is split on every '|', so
+        '\\\\' and '\\|' in it keep their old meaning.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_path = os.path.join(tmpdir, "old.csv")
+            with open(csv_path, "w", encoding="utf-8") as f:
+                f.write("resource,http://ex.org/p\n")
+                f.write("http://ex.org/s,\\\\server|a\\|b\n")
+            if with_companion:
+                with open(csv_path + ".meta.json", "w", encoding="utf-8") as f:
+                    json.dump({"columns": {}}, f)
+            nt_path = os.path.join(tmpdir, "back.nt")
+
+            convert_csv_to_rdf(
+                csv_path, nt_path, "csv", "ntriples",
+                base_uri="http://ex.org/"
+            )
+
+            g = triple_handler.read(nt_path, "ntriples")
+            assert {str(o) for o in g.objects()} == {
+                "\\\\server", "a\\", "b"
+            }
+
+
+# ---------------------------------------------------------------------------
 # Round trip tests — compare original IR with reconstructed IR
 # ---------------------------------------------------------------------------
 
