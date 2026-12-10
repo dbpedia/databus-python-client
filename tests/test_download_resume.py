@@ -81,7 +81,7 @@ def _leave_partial(tmp_path, data=b"hello", url=URL, validator='"abc"', final_ur
 
 
 def _no_partial_files(tmp_path):
-    return not (tmp_path / STAGING).exists()
+    return not any((tmp_path / STAGING).glob("*/*"))
 
 
 def test_retry_resumes_an_interrupted_download_with_a_range_request(monkeypatch, tmp_path):
@@ -306,6 +306,24 @@ def test_workflow_outputs_keep_graphs_converted_into_a_folder_named_like_staging
     graph.write_bytes(b"x")
 
     assert DownloadStep._collect_output_files(str(tmp_path)) == [str(graph)]
+
+
+def test_sibling_cleanup_keeps_staging_for_an_in_progress_download(monkeypatch, tmp_path):
+    _serve(monkeypatch, _full(ETag='"abc"'))
+    _, metadata_path = dl._partial_paths(str(tmp_path / "data.ttl"))
+    sibling_paths = dl._partial_paths(str(tmp_path / "sibling.ttl"))
+
+    def open_after_sibling_cleanup(path, *args, **kwargs):
+        if path == metadata_path:
+            dl._remove_partial(*sibling_paths)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(dl, "open", open_after_sibling_cleanup, raising=False)
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert _no_partial_files(tmp_path)
 
 
 def test_staged_payload_named_like_metadata_survives_a_sibling_download(monkeypatch, tmp_path):

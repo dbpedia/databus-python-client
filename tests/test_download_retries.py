@@ -218,7 +218,7 @@ def test_partial_file_is_removed_after_truncation_exhaustion(monkeypatch, tmp_pa
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=1)
 
     assert not (tmp_path / "file.ttl").exists()
-    assert not (tmp_path / dl.PARTIAL_DIR).exists()
+    assert not any((tmp_path / dl.PARTIAL_DIR).glob("*/*"))
 
 
 def test_partial_file_is_removed_after_mid_stream_error_exhaustion(monkeypatch, tmp_path):
@@ -237,7 +237,7 @@ def test_partial_file_is_removed_after_mid_stream_error_exhaustion(monkeypatch, 
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=1)
 
     assert not (tmp_path / "file.ttl").exists()
-    assert not (tmp_path / dl.PARTIAL_DIR).exists()
+    assert not any((tmp_path / dl.PARTIAL_DIR).glob("*/*"))
 
 
 def test_retry_exhaustion_raises_and_logs_outcome(monkeypatch, tmp_path, capsys):
@@ -578,7 +578,7 @@ def test_keyboard_interrupt_removes_partial_file(monkeypatch, tmp_path):
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=2)
 
     assert not (tmp_path / "file.ttl").exists()
-    assert not (tmp_path / dl.PARTIAL_DIR).exists()
+    assert not any((tmp_path / dl.PARTIAL_DIR).glob("*/*"))
     assert resp.closed
     assert calls["get"] == 1
     assert sleeps == []

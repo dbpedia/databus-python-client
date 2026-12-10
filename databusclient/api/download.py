@@ -476,15 +476,8 @@ def _remove_partial(part_path: str, meta_path: str) -> None:
         with contextlib.suppress(OSError):
             if os.path.exists(path):
                 os.remove(path)
-    # Drop the staging folders once nothing else is being downloaded into them
-    # (rmdir fails, and is ignored, while a folder is not empty).
-    for folder in (
-        os.path.dirname(part_path),
-        os.path.dirname(meta_path),
-        os.path.dirname(os.path.dirname(part_path)),
-    ):
-        with contextlib.suppress(OSError):
-            os.rmdir(folder)
+    # Another download may have created the shared staging directories and
+    # may not have opened its files yet. Leave the directories in place.
 
 
 def _read_resume_state(
