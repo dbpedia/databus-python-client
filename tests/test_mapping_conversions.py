@@ -453,6 +453,79 @@ class TestQuadsToCSV:
             assert len(rows) > 1
 
 # ---------------------------------------------------------------------------
+# Multi-valued cells: '|' and '\' inside a value
+# ---------------------------------------------------------------------------
+
+from databusclient.filehandling.mapping import (  # noqa: E402
+    _join_cell_values,
+    _split_cell_values,
+)
+
+
+class TestPipeInValues:
+
+    NT = (
+        '<http://ex.org/s> <http://ex.org/title> "Rock|Pop" .\n'
+        '<http://ex.org/s> <http://ex.org/title> "Jazz" .\n'
+        '<http://ex.org/s> <http://ex.org/path> "C:\\\\data\\\\a|b" .\n'
+        '<http://ex.org/s> <http://ex.org/end> "ends with \\\\" .\n'
+    )
+
+    def test_triple_to_csv_to_triple_keeps_pipe_in_value(self):
+        """A '|' or '\\' inside a literal survives Triple -> CSV -> Triple."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "in.nt")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(self.NT)
+            csv_path = os.path.join(tmpdir, "out.csv")
+            nt_path = os.path.join(tmpdir, "back.nt")
+
+            convert_rdf_to_csv(src, csv_path, "ntriples", "csv")
+            convert_csv_to_rdf(
+                csv_path, nt_path, "csv", "ntriples",
+                base_uri="http://ex.org/"
+            )
+
+            g_original = triple_handler.read(src, "ntriples")
+            g_roundtrip = triple_handler.read(nt_path, "ntriples")
+            assert len(g_original) == 4
+            assert g_original.isomorphic(g_roundtrip)
+
+    def test_quads_to_csv_escapes_pipe_in_value(self):
+        """Quad -> CSV escapes a '|' inside a value like Triple -> CSV."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = os.path.join(tmpdir, "in.nq")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(
+                    '<http://ex.org/s> <http://ex.org/title> "Rock|Pop" '
+                    '<http://ex.org/g> .\n'
+                )
+            out = os.path.join(tmpdir, "out.csv")
+            convert_quads_to_csv(src, out, "nquads", "csv")
+
+            rows = tsd_handler.read(out, "csv")
+            col = rows[0].index("http://ex.org/title")
+            assert _split_cell_values(rows[1][col]) == ["Rock|Pop"]
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            ["a"],
+            ["a", "b"],
+            ["a|b", "c"],
+            ["a\\", "b"],
+            ["\\|", "|", "\\"],
+        ],
+    )
+    def test_join_then_split_gives_same_values(self, values):
+        assert _split_cell_values(_join_cell_values(values)) == values
+
+    def test_unescaped_backslash_is_kept(self):
+        """Cells written before escaping existed are read as before."""
+        assert _split_cell_values("C:\\data|x") == ["C:\\data", "x"]
+
+
+# ---------------------------------------------------------------------------
 # Round trip tests — compare original IR with reconstructed IR
 # ---------------------------------------------------------------------------
 

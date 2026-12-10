@@ -85,6 +85,43 @@ def _term_to_str(term) -> str:
     return str(term)
 
 
+def _join_cell_values(values) -> str:
+    r"""Join the values of one CSV cell, separated by '|'.
+
+    A '|' or '\' inside a value is escaped with a backslash, so that
+    _split_cell_values() gets back the same values on the round trip.
+    """
+    return "|".join(
+        v.replace("\\", "\\\\").replace("|", "\\|") for v in values
+    )
+
+
+def _split_cell_values(cell: str) -> list:
+    r"""Split a CSV cell written by _join_cell_values() into its values.
+
+    Only an unescaped '|' separates values, and '\|' and '\\' become '|'
+    and '\' again. Any other backslash is kept as it is, so cells written
+    before this escaping existed are read the same way as before.
+    """
+    values = []
+    current = []
+    i = 0
+    while i < len(cell):
+        ch = cell[i]
+        if ch == "\\" and i + 1 < len(cell) and cell[i + 1] in "|\\":
+            current.append(cell[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            values.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    values.append("".join(current))
+    return values
+
+
 # ---------------------------------------------------------------------------
 # Direction 1 — Triple -> Quad
 # ---------------------------------------------------------------------------
@@ -234,7 +271,8 @@ def convert_rdf_to_csv(
     Each unique RDF subject becomes one row. Each unique predicate becomes
     a column header (full predicate URI). Object values fill the cells.
     Multi-valued predicates are pipe-separated (|) to enable unambiguous
-    splitting on round trip.
+    splitting on round trip. A '|' or backslash inside a value is escaped
+    with a backslash.
 
     A companion .meta.json file is generated alongside the output file
     to preserve RDF datatype and language tag information, enabling
@@ -285,7 +323,7 @@ def convert_rdf_to_csv(
         row = [subj]
         for pred in predicates:
             values = pred_map.get(pred, [])
-            row.append("|".join(values))
+            row.append(_join_cell_values(values))
         rows.append(row)
 
     _tsd_handler.write(rows, output_file, output_format)
@@ -412,7 +450,7 @@ def convert_csv_to_rdf(
             meta = column_metadata.get(pred_uri, {})
 
             # Split multi-valued cells
-            for val in cell.split("|"):
+            for val in _split_cell_values(cell):
                 val = val.strip()
                 if not val:
                     continue
@@ -533,7 +571,7 @@ def convert_quads_to_csv(
         row = [subj, graph_id]
         for pred in all_predicates:
             values = pred_map.get(pred, [])
-            row.append("|".join(values))
+            row.append(_join_cell_values(values))
         rows.append(row)
 
     _tsd_handler.write(rows, output_file, output_format)
