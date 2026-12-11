@@ -10,13 +10,13 @@ import tempfile
 from urllib.parse import urlparse
 
 import requests
-from SPARQLWrapper import JSON, SPARQLWrapper
 from tqdm import tqdm
 from datetime import datetime, timezone
 
 from databusclient.version import __version__
 
 from databusclient.api.utils import (
+    _DatabusSession,
     fetch_databus_jsonld,
     get_databus_id_parts_from_file_url,
     compute_sha256_and_length,
@@ -927,7 +927,8 @@ def _get_sparql_query_of_collection(uri: str, databus_key: str | None = None) ->
     if databus_key is not None:
         headers["X-API-KEY"] = databus_key
 
-    response = requests.get(uri, headers=headers, timeout=30)
+    with _DatabusSession() as session:
+        response = session.get(uri, headers=headers, timeout=30)
     response.raise_for_status()
     return response.text
 
@@ -943,14 +944,23 @@ def _query_sparql_endpoint(endpoint_url, query, databus_key=None) -> dict:
     Returns:
         Dictionary containing the query results.
     """
-    sparql = SPARQLWrapper(endpoint_url)
-    sparql.setMethod("POST")
-    sparql.setQuery(query)
-    sparql.setReturnFormat(JSON)
+    headers = {"Accept": "application/sparql-results+json, application/json"}
     if databus_key is not None:
-        sparql.setCustomHttpHeaders({"X-API-KEY": databus_key})
-    results = sparql.query().convert()
-    return results
+        headers["X-API-KEY"] = databus_key
+    with _DatabusSession() as session:
+        response = session.post(
+            endpoint_url,
+            data={
+                "query": query,
+                "format": "json",
+                "output": "json",
+                "results": "json",
+            },
+            headers=headers,
+            timeout=30,
+        )
+    response.raise_for_status()
+    return json.loads(response.content.decode("utf-8"))
 
 
 def _get_file_download_urls_from_sparql_query(

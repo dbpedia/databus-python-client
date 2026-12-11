@@ -1,6 +1,5 @@
 import pytest
 import requests
-from databusclient.api import utils
 from databusclient.api.utils import (
     get_databus_id_parts_from_file_url,
     compute_sha256_and_length,
@@ -136,7 +135,7 @@ def test_fetch_sends_accept_header_without_key(monkeypatch):
         calls["headers"] = headers
         return FakeResponse(text='{"ok": true}')
 
-    monkeypatch.setattr(utils.requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "get", staticmethod(fake_get))
 
     result = fetch_databus_jsonld("https://databus.dbpedia.org/dbpedia/mappings")
 
@@ -152,7 +151,7 @@ def test_fetch_adds_api_key_header(monkeypatch):
         calls["headers"] = headers
         return FakeResponse(text='{"ok": true}')
 
-    monkeypatch.setattr(utils.requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "get", staticmethod(fake_get))
 
     result = fetch_databus_jsonld(
         "https://databus.dbpedia.org/dbpedia/mappings", databus_key="secret123"
@@ -169,7 +168,7 @@ def test_fetch_raises_on_server_error(monkeypatch):
     def fake_get(uri, headers, timeout):
         return FakeResponse(ok=False)
 
-    monkeypatch.setattr(utils.requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "get", staticmethod(fake_get))
 
     with pytest.raises(requests.HTTPError):
         fetch_databus_jsonld("https://databus.dbpedia.org/dbpedia/mappings")
