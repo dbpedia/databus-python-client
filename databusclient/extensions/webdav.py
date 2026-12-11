@@ -9,8 +9,18 @@ for passing to ``deploy_from_metadata``.
 import hashlib
 import os
 import posixpath
+import shutil
 import subprocess
 from urllib.parse import quote, urljoin
+
+
+class WebDAVUploadError(Exception):
+    """Raised when a requested WebDAV upload cannot be completed."""
+
+    def __init__(self, path: str, cause: Exception):
+        self.path = path
+        self.cause = cause
+        super().__init__(f"WebDAV upload failed for {path!r}: {cause}")
 
 
 def compute_sha256_and_length(filepath):
@@ -63,20 +73,32 @@ def upload_to_webdav(
     Returns:
         A list of dicts with keys: ``filename``, ``checksum``, ``size``, ``url``.
     """
+    if not shutil.which("rclone") and source_paths:
+        path = source_paths[0]
+        cause = FileNotFoundError("rclone not found on PATH")
+        raise WebDAVUploadError(path, cause) from cause
+
+    remote_name = remote_name.rstrip(":")
     result = []
     for path in source_paths:
         if not os.path.exists(path):
-            print(f"Path not found: {path}")
-            continue
+            cause = FileNotFoundError(f"Source path does not exist: {path}")
+            raise WebDAVUploadError(path, cause) from cause
 
         abs_path = os.path.abspath(path)
         basename = os.path.basename(abs_path)
         files = get_all_files(abs_path)
+        if not files:
+            cause = ValueError(f"Source path contains no files: {path}")
+            raise WebDAVUploadError(path, cause) from cause
 
         tmp_results = []
 
         for file in files:
-            checksum, size = compute_sha256_and_length(file)
+            try:
+                checksum, size = compute_sha256_and_length(file)
+            except OSError as exc:
+                raise WebDAVUploadError(path, exc) from exc
 
             if os.path.isdir(path):
                 rel_file = os.path.relpath(file, abs_path)
@@ -116,8 +138,10 @@ def upload_to_webdav(
             result.extend(tmp_results)
             print("✅ Uploaded successfully.\n")
         except subprocess.CalledProcessError as e:
-            print(f"❌ Error uploading {path}: {e}\n")
-        except FileNotFoundError:
-            print("❌ rclone not found on PATH. Install rclone and retry.")
+            raise WebDAVUploadError(path, e) from e
+        except FileNotFoundError as exc:
+            raise WebDAVUploadError(path, exc) from exc
+        except OSError as exc:
+            raise WebDAVUploadError(path, exc) from exc
 
     return result

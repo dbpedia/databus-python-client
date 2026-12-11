@@ -1,96 +1,61 @@
-"""Client tests"""
-
-from collections import OrderedDict
+"""Client tests for deploy helpers."""
 
 import pytest
 
 from databusclient.api.deploy import (
+    BadArgumentException,
+    _get_content_variants,
     create_dataset,
     create_distribution,
     get_file_info,
-    _get_content_variants,
-    BadArgumentException,
 )
 
 EXAMPLE_URL = "https://raw.githubusercontent.com/dbpedia/databus/608482875276ef5df00f2360a2f81005e62b58bd/server/app/api/swagger.yml"
 
 
 def test_get_content_variants():
-    # With content variants
     cvs = _get_content_variants(
         "https://example.com/file.ttl|lang=en_type=parsed|ttl|none|sha256hash|12345"
     )
-    assert cvs == {
-        "lang": "en",
-        "type": "parsed",
-    }
+    assert cvs == {"lang": "en", "type": "parsed"}
+    assert _get_content_variants("https://example.com/file.ttl||ttl|none|sha256hash|12345") == {}
+    assert _get_content_variants("https://example.com/file.ttl") == {}
 
-    # Without content variants
-    cvs = _get_content_variants(
-        "https://example.com/file.ttl||ttl|none|sha256hash|12345"
-    )
-    assert cvs == {}
-
-    csv = _get_content_variants("https://example.com/file.ttl")
-    assert csv == {}
-
-    # Wrong format
     with pytest.raises(BadArgumentException):
-        _ = _get_content_variants("https://example.com/file.ttl|invalidformat")
+        _get_content_variants("https://example.com/file.ttl|invalidformat")
 
 
-@pytest.mark.skip(reason="temporarily disabled since code needs fixing")
 def test_distribution_cases():
-    metadata_args_with_filler = OrderedDict()
+    cases = [
+        "https://example.org/file.yml|lang=en_type=parsed|json|none|abc123:45678",
+        "https://example.org/file.json||json|none|def456:123",
+        "https://example.org/file.ttl|lang=de|ttl|bz2|789abc:9876",
+    ]
 
-    metadata_args_with_filler["type=config_source=databus"] = ""
-    metadata_args_with_filler["yml"] = None
-    metadata_args_with_filler["none"] = None
-    metadata_args_with_filler[
-        "79582a2a7712c0ce78a74bb55b253dc2064931364cf9c17c827370edf9b7e4f1:56737"
-    ] = None
-
-    # test by leaving out an argument each
-    artifact_name = "databusclient-pytest"
-    uri = "https://raw.githubusercontent.com/dbpedia/databus/master/server/app/api/swagger.yml"
-    parameters = list(metadata_args_with_filler.keys())
-
-    for i in range(0, len(metadata_args_with_filler.keys())):
-        if i == 1:
-            continue
-
-        dst_string = f"{uri}"
-        for j in range(0, len(metadata_args_with_filler.keys())):
-            if j == i:
-                replacement = metadata_args_with_filler[parameters[j]]
-                if replacement is None:
-                    pass
-                else:
-                    dst_string += f"|{replacement}"
-            else:
-                dst_string += f"|{parameters[j]}"
-
-        print(f"{dst_string=}")
-        (
-            name,
+    for distribution in cases:
+        cvs, file_format, compression, checksum, size = get_file_info(distribution)
+        recreated = create_distribution(
+            distribution.split("|")[0],
             cvs,
-            formatExtension,
+            file_format,
             compression,
-            sha256sum,
-            content_length,
-        ) = get_file_info(artifact_name, dst_string)
-
-        created_dst_str = create_distribution(
-            uri, cvs, formatExtension, compression, (sha256sum, content_length)
+            (checksum, size),
         )
+        assert recreated == distribution
 
-        assert dst_string == created_dst_str
 
-
-@pytest.mark.skip(reason="temporarily disabled since code needs fixing")
 def test_empty_cvs():
-    dst = [create_distribution(url=EXAMPLE_URL, cvs={})]
-
+    checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    size = 59986
+    dst = [
+        create_distribution(
+            url=EXAMPLE_URL,
+            cvs={},
+            file_format="yml",
+            compression="none",
+            sha256_length_tuple=(checksum, size),
+        )
+    ]
     dataset = create_dataset(
         version_id="https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01/",
         artifact_version_title="Test Title",
@@ -104,8 +69,15 @@ def test_empty_cvs():
         "@context": "https://downloads.dbpedia.org/databus/context.jsonld",
         "@graph": [
             {
-                "@type": "Dataset",
-                "@id": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01#Dataset",
+                "@id": "https://dev.databus.dbpedia.org/user/group/artifact",
+                "@type": "Artifact",
+                "title": "Test Title",
+                "abstract": "Test abstract blabla",
+                "description": "Test description blabla",
+            },
+            {
+                "@type": ["Version", "Dataset"],
+                "@id": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01",
                 "hasVersion": "1970.01.01",
                 "title": "Test Title",
                 "abstract": "Test abstract blabla",
@@ -113,17 +85,15 @@ def test_empty_cvs():
                 "license": "https://license.url/test/",
                 "distribution": [
                     {
-                        "@id": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01#artifact.yml",
                         "@type": "Part",
-                        "file": "https://dev.databus.dbpedia.org/user/group/artifact/1970.01.01/artifact.yml",
                         "formatExtension": "yml",
                         "compression": "none",
                         "downloadURL": EXAMPLE_URL,
-                        "byteSize": 59986,
-                        "sha256sum": "088e6161bf8b4861bdd4e9f517be4441b35a15346cb9d2d3c6d2e3d6cd412030",
+                        "byteSize": size,
+                        "sha256sum": checksum,
                     }
                 ],
-            }
+            },
         ],
     }
 
