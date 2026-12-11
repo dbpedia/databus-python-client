@@ -31,7 +31,7 @@ databusclient download $DOWNLOADTARGET
 - `--clientid`
   - Keycloak client ID used for that token exchange. Default: `vault-token-exchange`. Like `--authurl`, only change it for a Databus with its own Keycloak setup.
 
-  Note: if the `REFRESH_TOKEN` environment variable is set, its value is used as the refresh token instead of the contents of the `--vault-token` file.
+  Note: if the `REFRESH_TOKEN` environment variable is set to a non-empty value, that value is used as the refresh token instead of the contents of the `--vault-token` file.
 - `--databus-key`
   - If the databus is protected and needs API key authentication, you can provide the API key with `--databus-key YOUR_API_KEY`.
 - `--all-versions`
