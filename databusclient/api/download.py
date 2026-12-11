@@ -488,7 +488,7 @@ def _download_file(
     if not local_dir_was_given:
         print(f"local directory not given, using {os.path.relpath(localDir)}")
 
-    file = url.split("/")[-1]
+    file = urlparse(url).path.rsplit("/", 1)[-1]
     filename = os.path.join(localDir, file)
     print(f"Download file: {url}")
     dirpath = os.path.dirname(filename)

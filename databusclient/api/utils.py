@@ -5,6 +5,7 @@ Contains small parsing helpers and HTTP helpers that are shared by
 """
 
 from typing import Optional, Tuple
+from urllib.parse import urlsplit
 import hashlib
 import requests
 
@@ -29,7 +30,9 @@ def get_databus_id_parts_from_file_url(
         Each element is a string or None if not present.
     """
     
-    uri = uri.removeprefix("https://").removeprefix("http://")
+    if uri.startswith(("https://", "http://")):
+        parsed = urlsplit(uri)
+        uri = parsed.netloc + parsed.path
     parts = uri.strip("/").split("/")
     parts += [None] * (6 - len(parts))  # pad with None if less than 6 parts
     return tuple(parts[:6])  # return only the first 6 parts
