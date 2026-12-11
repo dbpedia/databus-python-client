@@ -104,8 +104,10 @@ def test_convert_gz_to_xz():
         with gzip.open(gz_file, "wb") as f:
             f.write(test_data)
 
-        # Convert gz to xz
+        # Convert gz to xz, replacing an existing destination.
         xz_file = os.path.join(tmpdir, "test.txt.xz")
+        with lzma.open(xz_file, "wb") as f:
+            f.write(b"previous output")
         _convert_compression_format(gz_file, xz_file, "gz", "xz")
 
         # Verify conversion
@@ -198,6 +200,29 @@ def test_corrupted_file_handling():
         # Verify target file was cleaned up
         assert not os.path.exists(target_file)
 
+
+@pytest.mark.parametrize(
+    ("target_format", "target_name"),
+    [("none", "data.nt"), ("xz", "data.nt.xz")],
+)
+def test_failed_compression_conversion_preserves_existing_destination(
+    tmp_path, target_format, target_name
+):
+    source_file = tmp_path / "data.nt.gz"
+    target_file = tmp_path / target_name
+    original_bytes = b"existing output"
+    source_file.write_bytes(b"invalid gzip data")
+    target_file.write_bytes(original_bytes)
+
+    with pytest.raises(RuntimeError, match="^(Decompression|Compression conversion) failed:"):
+        _convert_compression_format(str(source_file), str(target_file), "gz", target_format)
+
+    assert source_file.exists()
+    assert target_file.exists(), "Compression failure deleted the existing destination"
+    assert target_file.read_bytes() == original_bytes
+    assert set(tmp_path.iterdir()) == {source_file, target_file}
+
+
 def test_should_convert_compression_none_on_compressed():
     """--compression none on a compressed file: should convert, source detected."""
     should_convert, source = _should_convert_compression("file.txt.bz2", "none")
@@ -229,6 +254,8 @@ def test_decompress_bz2_to_plain():
             f.write(test_data)
 
         plain_file = os.path.join(tmpdir, "test.txt")
+        with open(plain_file, "wb") as f:
+            f.write(b"previous output")
         _convert_compression_format(bz2_file, plain_file, "bz2", "none")
 
         assert not os.path.exists(bz2_file)
