@@ -95,7 +95,9 @@ class ManifestWriter:
             "dbus:totalFiles": summary["total"],
             "dbus:succeeded": summary["succeeded"],
             "dbus:failed": summary["failed"],
+            "dbus:notAttempted": summary["not_attempted"],
             "dbus:totalBytes": summary["total_bytes"],
+            "dbus:status": summary["status"],
         }
 
         if context.operation_error:

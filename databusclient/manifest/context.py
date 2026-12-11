@@ -77,7 +77,7 @@ class ManifestContext:
 
         Args:
             url: The file URL or Databus URI that was processed.
-            status: 'success' or 'failed'.
+            status: 'success', 'failed' or 'not_attempted'.
             sha256: SHA-256 checksum of the file (if available).
             size_bytes: File size in bytes (if available).
             compression: Compression format of the file (if applicable).
@@ -123,6 +123,10 @@ class ManifestContext:
             error_traceback=tb.format_exc(),
         )
 
+    def record_file_not_attempted(self, url: str) -> None:
+        """Record a requested file that was not attempted because an earlier error aborted the operation."""
+        self.record_file(url=url, status="not_attempted")
+
     def record_operation_error(self, exc: Exception) -> None:
         """Record a top-level operation failure.
 
@@ -144,18 +148,30 @@ class ManifestContext:
         """Return execution summary counts.
 
         Returns:
-            Dict with total, succeeded, failed counts and total_bytes.
+            Dict with total, succeeded, failed, not_attempted counts,
+            total_bytes, and overall status.
         """
         succeeded = sum(1 for f in self.files if f["status"] == "success")
         failed = sum(1 for f in self.files if f["status"] == "failed")
+        not_attempted = sum(1 for f in self.files if f["status"] == "not_attempted")
         total_bytes = sum(
             f.get("size_bytes", 0) for f in self.files if f["status"] == "success"
         )
+
+        if succeeded > 0 and (failed > 0 or not_attempted > 0 or self.operation_error is not None):
+            status = "partial"
+        elif failed > 0 or not_attempted > 0 or self.operation_error is not None:
+            status = "failed"
+        else:
+            status = "completed"
+
         return {
             "total": len(self.files),
             "succeeded": succeeded,
             "failed": failed,
+            "not_attempted": not_attempted,
             "total_bytes": total_bytes,
+            "status": status,
         }
     
     def merge_from(self, other: "ManifestContext", step_name: Optional[str] = None) -> None:

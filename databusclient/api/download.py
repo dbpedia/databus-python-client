@@ -890,27 +890,34 @@ def _download_files(
                     the versioned databus-python-client default.
         checksums: Dictionary mapping URLs to their expected checksums.
     """
-    for url in urls:
+    for idx, url in enumerate(urls):
         expected = None
         if checksums and isinstance(checksums, dict):
             expected = checksums.get(url)
-        _download_file(
-            url=url,
-            localDir=localDir,
-            vault_token_file=vault_token_file,
-            databus_key=databus_key,
-            auth_url=auth_url,
-            client_id=client_id,
-            compression=compression,
-            convert_format=convert_format,
-            graph_name=graph_name,
-            base_uri=base_uri,
-            graph_mode=graph_mode,
-            validate_checksum=validate_checksum,
-            expected_checksum=expected,
-            manifest_context=manifest_context,
-            user_agent=user_agent,
-        )
+        try:
+            _download_file(
+                url=url,
+                localDir=localDir,
+                vault_token_file=vault_token_file,
+                databus_key=databus_key,
+                auth_url=auth_url,
+                client_id=client_id,
+                compression=compression,
+                convert_format=convert_format,
+                graph_name=graph_name,
+                base_uri=base_uri,
+                graph_mode=graph_mode,
+                validate_checksum=validate_checksum,
+                expected_checksum=expected,
+                manifest_context=manifest_context,
+                user_agent=user_agent,
+            )
+        except Exception as e:
+            if manifest_context is not None:
+                manifest_context.record_file_error(url, e)
+                for remaining_url in urls[idx + 1:]:
+                    manifest_context.record_file_not_attempted(remaining_url)
+            raise
 
 
 def _get_sparql_query_of_collection(uri: str, databus_key: str | None = None) -> str:
@@ -1173,6 +1180,31 @@ def _download_version(
     )
 
 
+def _collect_artifact_files(
+    uri: str,
+    all_versions: bool = False,
+    databus_key: str = None,
+) -> tuple[List[str], dict]:
+    """Collect all file download URLs and checksums for an artifact."""
+    json_str = fetch_databus_jsonld(uri, databus_key=databus_key)
+    versions = _get_databus_versions_of_artifact(json_str, all_versions=all_versions)
+    if isinstance(versions, str):
+        versions = [versions]
+
+    all_urls: List[str] = []
+    all_checksums: dict = {}
+    for version_uri in versions:
+        print(f"Downloading version: {version_uri}")
+        version_json = fetch_databus_jsonld(version_uri, databus_key=databus_key)
+        all_urls.extend(_get_file_download_urls_from_artifact_jsonld(version_json))
+        try:
+            all_checksums.update(_extract_checksums_from_jsonld(version_json))
+        except Exception:
+            pass
+
+    return all_urls, all_checksums
+
+
 def _download_artifact(
     uri: str,
     localDir: str,
@@ -1209,38 +1241,26 @@ def _download_artifact(
         user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
     """
-    json_str = fetch_databus_jsonld(uri, databus_key=databus_key)
-    versions = _get_databus_versions_of_artifact(json_str, all_versions=all_versions)
-    if isinstance(versions, str):
-        versions = [versions]
-    for version_uri in versions:
-        print(f"Downloading version: {version_uri}")
-        json_str = fetch_databus_jsonld(version_uri, databus_key=databus_key)
-        file_urls = _get_file_download_urls_from_artifact_jsonld(json_str)
-        # extract checksums for this version
-        checksums: dict = {}
-        try:
-            checksums = _extract_checksums_from_jsonld(json_str)
-        except Exception:
-            checksums = {}
-
-        _download_files(
-            file_urls,
-            localDir,
-            vault_token_file=vault_token_file,
-            databus_key=databus_key,
-            auth_url=auth_url,
-            client_id=client_id,
-            compression=compression,
-            convert_format=convert_format,
-            graph_name=graph_name,
-            base_uri=base_uri,
-            graph_mode=graph_mode,
-            manifest_context=manifest_context,
-            validate_checksum=validate_checksum,
-            checksums=checksums,
-            user_agent=user_agent,
-        )
+    file_urls, checksums = _collect_artifact_files(
+        uri, all_versions=all_versions, databus_key=databus_key
+    )
+    _download_files(
+        file_urls,
+        localDir,
+        vault_token_file=vault_token_file,
+        databus_key=databus_key,
+        auth_url=auth_url,
+        client_id=client_id,
+        compression=compression,
+        convert_format=convert_format,
+        graph_name=graph_name,
+        base_uri=base_uri,
+        graph_mode=graph_mode,
+        manifest_context=manifest_context,
+        validate_checksum=validate_checksum,
+        checksums=checksums,
+        user_agent=user_agent,
+    )
 
 
 def _get_databus_versions_of_artifact(
@@ -1342,25 +1362,40 @@ def _download_group(
     """
     json_str = fetch_databus_jsonld(uri, databus_key=databus_key)
     artifacts = _get_databus_artifacts_of_group(json_str)
-    for artifact_uri in artifacts:
-        print(f"Download artifact: {artifact_uri}")
-        _download_artifact(
-            artifact_uri,
-            localDir,
-            all_versions=all_versions,
-            vault_token_file=vault_token_file,
-            databus_key=databus_key,
-            auth_url=auth_url,
-            client_id=client_id,
-            compression=compression,
-            convert_format=convert_format,
-            graph_name=graph_name,
-            base_uri=base_uri,
-            graph_mode=graph_mode,
-            manifest_context=manifest_context,
-            validate_checksum=validate_checksum,
-            user_agent=user_agent,
-        )
+
+    all_urls: List[str] = []
+    all_checksums: dict = {}
+    try:
+        for artifact_uri in artifacts:
+            print(f"Download artifact: {artifact_uri}")
+            urls, checksums = _collect_artifact_files(
+                artifact_uri, all_versions=all_versions, databus_key=databus_key
+            )
+            all_urls.extend(urls)
+            all_checksums.update(checksums)
+    except Exception:
+        if manifest_context is not None:
+            for url in all_urls:
+                manifest_context.record_file_not_attempted(url)
+        raise
+
+    _download_files(
+        all_urls,
+        localDir,
+        vault_token_file=vault_token_file,
+        databus_key=databus_key,
+        auth_url=auth_url,
+        client_id=client_id,
+        compression=compression,
+        convert_format=convert_format,
+        graph_name=graph_name,
+        base_uri=base_uri,
+        graph_mode=graph_mode,
+        manifest_context=manifest_context,
+        validate_checksum=validate_checksum,
+        checksums=all_checksums,
+        user_agent=user_agent,
+    )
 
 
 def _get_databus_artifacts_of_group(json_str: str) -> List[str]:
@@ -1438,7 +1473,8 @@ def download(
                     the versioned databus-python-client default.
     """
     _validate_graph_mode(graph_mode)
-    for databusURI in databusURIs:
+    databusURIs = list(databusURIs)
+    for idx, databusURI in enumerate(databusURIs):
         host, account, group, artifact, version, file = get_databus_id_parts_from_file_url(databusURI)
 
         # Determine endpoint per-URI if not explicitly provided
@@ -1480,23 +1516,31 @@ def download(
                 )
 
                 # Call the worker to download the single file (passes expected checksum)
-                _download_file(
-                    databusURI,
-                    localDir,
-                    vault_token_file=token,
-                    databus_key=databus_key,
-                    auth_url=auth_url,
-                    client_id=client_id,
-                    compression=compression,
-                    convert_format=convert_format,
-                    graph_name=graph_name,
-                    base_uri=base_uri,
-                    graph_mode=graph_mode,
-                    manifest_context=manifest_context,
-                    validate_checksum=validate_checksum,
-                    expected_checksum=expected,
-                    user_agent=user_agent,
-                )
+                try:
+                    _download_file(
+                        databusURI,
+                        localDir,
+                        vault_token_file=token,
+                        databus_key=databus_key,
+                        auth_url=auth_url,
+                        client_id=client_id,
+                        compression=compression,
+                        convert_format=convert_format,
+                        graph_name=graph_name,
+                        base_uri=base_uri,
+                        graph_mode=graph_mode,
+                        validate_checksum=validate_checksum,
+                        expected_checksum=expected,
+                        manifest_context=manifest_context,
+                        user_agent=user_agent,
+                    )
+                except Exception as e:
+                    if manifest_context is not None:
+                        manifest_context.record_file_error(databusURI, e)
+                        for remaining_uri in databusURIs[idx + 1:]:
+                            manifest_context.record_file_not_attempted(remaining_uri)
+                    raise
+
             elif version is not None:
                 print(f"Downloading version: {databusURI}")
                 _download_version(
