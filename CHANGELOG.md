@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - File downloads now identify as `databus-python-client/<version> (https://github.com/dbpedia/databus-python-client)` instead of the Requests library default.
 
+### Fixed
+- Deployments that infer a remote file's checksum and size now stream it in chunks instead of buffering the full response.
+
 ## [0.15] - 2025-12-31
 
 ### Added
