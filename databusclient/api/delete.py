@@ -9,10 +9,9 @@ import json
 from typing import List
 from urllib.parse import urlparse
 
-import requests
 
 from databusclient.api.utils import (
-    fetch_databus_jsonld,
+    fetch_databus_jsonld, _DatabusSession,
     get_databus_id_parts_from_file_url,
 )
 
@@ -160,7 +159,8 @@ def _delete_resource(
 
     print(f"[DELETE] {databusURI}")
     headers = {"accept": "*/*", "X-API-KEY": databus_key}
-    response = requests.delete(databusURI, headers=headers, timeout=30)
+    with _DatabusSession() as session:
+        response = session.delete(databusURI, headers=headers, timeout=30)
 
     if response.status_code in (200, 204):
         print(f"Successfully deleted: {databusURI}")

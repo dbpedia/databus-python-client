@@ -35,6 +35,15 @@ def get_databus_id_parts_from_file_url(
     return tuple(parts[:6])  # return only the first 6 parts
 
 
+class _DatabusSession(requests.Session):
+    """requests.Session subclass that strips X-API-KEY on cross-origin redirects."""
+
+    def rebuild_auth(self, prepared_request, response):
+        super().rebuild_auth(prepared_request, response)
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            prepared_request.headers.pop("X-API-KEY", None)
+
+
 def fetch_databus_jsonld(uri: str, databus_key: str | None = None) -> str:
     """Fetch the JSON-LD representation of a Databus resource.
 
@@ -49,7 +58,8 @@ def fetch_databus_jsonld(uri: str, databus_key: str | None = None) -> str:
     headers = {"Accept": "application/ld+json"}
     if databus_key is not None:
         headers["X-API-KEY"] = databus_key
-    response = requests.get(uri, headers=headers, timeout=30)
+    with _DatabusSession() as session:
+        response = session.get(uri, headers=headers, timeout=30)
     response.raise_for_status()
 
     return response.text

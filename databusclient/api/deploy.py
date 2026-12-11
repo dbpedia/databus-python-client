@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Dict, List, Optional, Tuple, Union
 
 import requests
+from databusclient.api.utils import _DatabusSession
 
 _debug = False
 
@@ -491,7 +492,8 @@ def deploy(
         base
         + f"/api/publish?verify-parts={str(verify_parts).lower()}&log-level={log_level.name}"
     )
-    resp = requests.post(api_uri, data=data, headers=headers, timeout=30)
+    with _DatabusSession() as session:
+        resp = session.post(api_uri, data=data, headers=headers, timeout=30)
 
     if debug or _debug:
         try:
