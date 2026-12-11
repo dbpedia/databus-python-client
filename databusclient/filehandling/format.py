@@ -481,7 +481,7 @@ def convert_file(
     convert_format: str,
     graph_name: str = None,
     base_uri: str = None,
-) -> None:
+) -> list[str] | None:
     """Main conversion dispatcher called from the download pipeline.
 
     Detects the input format from the file extension, determines whether
@@ -504,6 +504,9 @@ def convert_file(
         convert_format: Target format name or alias (CLI format string).
         graph_name: Named graph URI for Triple -> Quad conversion.
         base_uri: Base URI for CSV -> Triple conversion.
+
+    Returns:
+        The files created by a Quad -> Triple split, or None for other conversions.
 
     Raises:
         ValueError: If input format cannot be detected or conversion
@@ -563,10 +566,9 @@ def convert_file(
 
     # Quad -> Triple (output_file used as output subdirectory)
     if input_class == "quads" and output_class == "triples":
-        _mapping.convert_quads_to_triples(
+        return _mapping.convert_quads_to_triples(
             input_file, output_file, input_format, convert_format
         )
-        return
 
     # Triple -> TSD
     if input_class == "triples" and output_class == "tabular":

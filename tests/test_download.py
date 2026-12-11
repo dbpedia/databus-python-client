@@ -1,10 +1,16 @@
 """Download Tests"""
 
 import bz2
+import gzip
+import json
+import lzma
+import os
+from pathlib import Path
 
 import pytest
 import requests
 from click.testing import CliRunner
+from rdflib import Graph, Literal, URIRef
 
 from databusclient.api.download import download as api_download
 from databusclient.cli import app
@@ -249,3 +255,219 @@ def test_converted_output_gets_graph_sidecar_at_final_path(monkeypatch, tmp_path
     assert not (tmp_path / "data.ttl.bz2").exists()
     assert not (tmp_path / "data.ttl.bz2.graph").exists()
     assert (tmp_path / "data.ttl.graph").read_text(encoding="utf-8") == url
+
+
+QUAD_DOWNLOAD_PATH = "account/group/artifact/2026.12.08"
+QUAD_DOWNLOAD_URL = f"https://example.org/{QUAD_DOWNLOAD_PATH}"
+QUAD_DOWNLOAD_BODY = (
+    b'<urn:example:a> <urn:example:p> "alpha" <https://example.org/graphs/alpha> .\n'
+    b'<urn:example:b> <urn:example:p> "beta" <https://example.org/graphs/beta> .\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("source_codec", "requested_codec", "output_codec"),
+    [
+        (None, "gz", "gz"),
+        (None, "bz2", "bz2"),
+        (None, "xz", "xz"),
+        ("gz", None, "gz"),
+        ("gz", "gz", "gz"),
+        ("xz", "bz2", "bz2"),
+        ("gz", "none", None),
+        (None, None, None),
+    ],
+)
+def test_cli_compresses_each_graph_after_quad_split(
+    monkeypatch, tmp_path, source_codec, requested_codec, output_codec
+):
+    codecs = {"bz2": bz2, "gz": gzip, "xz": lzma}
+    filename = f"data.nq.{source_codec}" if source_codec else "data.nq"
+    url = f"{QUAD_DOWNLOAD_URL}/{filename}"
+    body = QUAD_DOWNLOAD_BODY
+    if source_codec:
+        body = codecs[source_codec].compress(body)
+    _mock_download(monkeypatch, {url: body})
+
+    manifest_path = tmp_path / "download.jsonld"
+    args = [
+        "download", url, "--localdir", str(tmp_path), "--format", "ttl",
+        "--graph-mode", "download-url", "--manifest", str(manifest_path),
+    ]
+    if requested_codec is not None:
+        args += ["--compression", requested_codec]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+
+    download_dir = tmp_path / QUAD_DOWNLOAD_PATH
+    assert sorted(p.name for p in download_dir.iterdir()) == ["data"]
+    split_dir = download_dir / "data"
+    extension = f".ttl.{output_codec}" if output_codec else ".ttl"
+    expected_names = []
+    for graph_name, subject in (("alpha", "a"), ("beta", "b")):
+        name = f"{graph_name}{extension}"
+        payload = (split_dir / name).read_bytes()
+        if output_codec:
+            payload = codecs[output_codec].decompress(payload)
+        graph = Graph().parse(data=payload, format="turtle")
+        assert set(graph) == {
+            (URIRef(f"urn:example:{subject}"), URIRef("urn:example:p"), Literal(graph_name))
+        }
+        assert (split_dir / f"{name}.graph").read_text(encoding="utf-8") == url
+        expected_names.extend([name, f"{name}.graph"])
+    assert sorted(p.name for p in split_dir.iterdir()) == sorted(expected_names)
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    (entry,) = manifest["dataid:distribution"]["dataid:file"]
+    assert entry["dcat:downloadURL"] == url
+    assert entry["dbus:status"] == "success"
+    assert entry["dataid:byteSize"] == len(body)
+
+
+def test_cli_compresses_a_default_graph_without_renaming_it(monkeypatch, tmp_path):
+    import databusclient.api.download as dl
+
+    url = f"{QUAD_DOWNLOAD_URL}/data.jsonld"
+    _mock_download(
+        monkeypatch, {url: b'{"@id": "urn:example:a", "urn:example:p": "default"}'}
+    )
+    monkeypatch.chdir(tmp_path)
+    split_dir = tmp_path / "out" / QUAD_DOWNLOAD_PATH / "data"
+    convert_file = dl.convert_file
+
+    def check_staging_path(input_file, output_dir, *args, **kwargs):
+        assert Path(output_dir).resolve().parent == split_dir
+        return convert_file(input_file, output_dir, *args, **kwargs)
+
+    monkeypatch.setattr(dl, "convert_file", check_staging_path)
+    result = CliRunner().invoke(
+        app,
+        ["download", url, "--localdir", "./out", "--format", "ttl", "--compression", "gz"],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert sorted(p.name for p in split_dir.iterdir()) == ["default_graph.ttl.gz"]
+    payload = gzip.decompress((split_dir / "default_graph.ttl.gz").read_bytes())
+    assert set(Graph().parse(data=payload, format="turtle")) == {
+        (URIRef("urn:example:a"), URIRef("urn:example:p"), Literal("default"))
+    }
+
+
+def test_cli_split_preserves_existing_outputs_and_sidecars(monkeypatch, tmp_path):
+    url = f"{QUAD_DOWNLOAD_URL}/data.nq"
+    _mock_download(monkeypatch, {url: QUAD_DOWNLOAD_BODY})
+    split_dir = tmp_path / QUAD_DOWNLOAD_PATH / "data"
+    split_dir.mkdir(parents=True)
+    existing_data = gzip.compress(b"existing output")
+    (split_dir / "alpha.ttl.gz").write_bytes(existing_data)
+    (split_dir / "alpha.ttl.gz.graph").write_text("first download", encoding="utf-8")
+    (split_dir / "alpha_1.ttl.gz").write_bytes(existing_data)
+    (split_dir / "beta.ttl.gz.graph").write_text("second download", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "download", url, "--localdir", str(tmp_path), "--format", "ttl",
+            "--compression", "gz", "--graph-mode", "download-url",
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (split_dir / "alpha.ttl.gz").read_bytes() == existing_data
+    assert (split_dir / "alpha_1.ttl.gz").read_bytes() == existing_data
+    assert not (split_dir / "alpha_1.ttl.gz.graph").exists()
+    assert (split_dir / "alpha.ttl.gz.graph").read_text(encoding="utf-8") == "first download"
+    assert (split_dir / "beta.ttl.gz.graph").read_text(encoding="utf-8") == "second download"
+    assert not (split_dir / "beta.ttl.gz").exists()
+    for graph_name, suffix in (("alpha", 2), ("beta", 1)):
+        output = split_dir / f"{graph_name}_{suffix}.ttl.gz"
+        assert f"Published graph file: {output}" in result.output.splitlines()
+        graph = Graph().parse(data=gzip.decompress(output.read_bytes()), format="turtle")
+        assert list(graph.objects()) == [Literal(graph_name)]
+        assert (split_dir / f"{output.name}.graph").read_text(encoding="utf-8") == url
+
+
+@pytest.mark.parametrize("failure_step", ["compression", "publication"])
+def test_cli_split_failure_preserves_source_and_earlier_outputs(
+    monkeypatch, tmp_path, failure_step
+):
+    url = f"{QUAD_DOWNLOAD_URL}/data.nq.gz"
+    body = gzip.compress(QUAD_DOWNLOAD_BODY)
+    _mock_download(monkeypatch, {url: body})
+    download_dir = tmp_path / QUAD_DOWNLOAD_PATH
+    split_dir = download_dir / "data"
+    split_dir.mkdir(parents=True)
+    existing_path = split_dir / "alpha.ttl.gz"
+    existing_path.write_bytes(b"previous output")
+    manifest_path = tmp_path / "download.jsonld"
+
+    gzip_open = gzip.open
+    replace = os.replace
+    message = f"test {failure_step} failure"
+    write_count = 0
+    sidecar_count = 0
+
+    def fail_second_compression(filename, mode):
+        nonlocal write_count
+        if mode == "wb":
+            write_count += 1
+            if write_count == 2:
+                Path(filename).write_bytes(b"partial output")
+                raise OSError(message)
+        return gzip_open(filename, mode)
+
+    def fail_second_sidecar(source, destination):
+        nonlocal sidecar_count
+        if destination.endswith(".graph"):
+            sidecar_count += 1
+            if sidecar_count == 2:
+                raise OSError(message)
+        return replace(source, destination)
+
+    if failure_step == "compression":
+        monkeypatch.setattr(gzip, "open", fail_second_compression)
+    else:
+        monkeypatch.setattr(os, "replace", fail_second_sidecar)
+    result = CliRunner().invoke(
+        app,
+        [
+            "download", url, "--localdir", str(tmp_path), "--format", "ttl",
+            "--graph-mode", "download-url", "--manifest", str(manifest_path),
+        ],
+    )
+    assert isinstance(result.exception, OSError)
+    assert str(result.exception) == message
+    assert "Published graph file:" not in result.output
+    assert (download_dir / "data.nq.gz").read_bytes() == body
+    assert sorted(p.name for p in download_dir.iterdir()) == ["data", "data.nq.gz"]
+    assert list(split_dir.iterdir()) == [existing_path]
+    assert existing_path.read_bytes() == b"previous output"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["dataid:distribution"]["dataid:file"] == []
+    assert manifest["dbus:operationError"]["dbus:errorMessage"] == message
+
+
+def test_cli_removes_decompressed_scratch_before_recompressing(monkeypatch, tmp_path):
+    url = f"{QUAD_DOWNLOAD_URL}/data.ttl.gz"
+    body = gzip.compress(b'<urn:example:a> <urn:example:p> "alpha" .\n')
+    _mock_download(monkeypatch, {url: body})
+    download_dir = tmp_path / QUAD_DOWNLOAD_PATH
+    gzip_open = gzip.open
+
+    def check_scratch_cleanup(filename, mode):
+        if mode == "wb":
+            assert sorted(p.name for p in download_dir.iterdir()) == [
+                "data.nt",
+                "data.ttl.gz",
+            ]
+            assert (download_dir / "data.ttl.gz").read_bytes() == body
+        return gzip_open(filename, mode)
+
+    monkeypatch.setattr(gzip, "open", check_scratch_cleanup)
+    result = CliRunner().invoke(
+        app, ["download", url, "--localdir", str(tmp_path), "--format", "nt"]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert [p.name for p in download_dir.iterdir()] == ["data.nt.gz"]
+    payload = gzip.decompress((download_dir / "data.nt.gz").read_bytes())
+    assert set(Graph().parse(data=payload, format="nt")) == {
+        (URIRef("urn:example:a"), URIRef("urn:example:p"), Literal("alpha"))
+    }
