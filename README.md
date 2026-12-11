@@ -22,6 +22,8 @@ Command-line and Python client for downloading and deploying datasets on DBpedia
   - [Workflow](#cli-workflow)
 - [Module Usage](#module-usage)
 - [Development & Contributing](#development--contributing)
+  - [Versioning](#versioning)
+  - [Publishing a release](#publishing-a-release)
   - [Linting](#linting)
   - [Testing](#testing)
 
@@ -41,16 +43,17 @@ Before using the client, install it via pip:
 python3 -m pip install databusclient
 ```
 
-Note: this repository prepares version `1.0.0`. If you previously installed `databusclient` via `pip` and observe different CLI behavior, upgrade to the latest release:
+If you previously installed `databusclient` via `pip` and observe different CLI behavior, upgrade to the latest release:
 
 ```bash
-python3 -m pip install --upgrade databusclient==1.0.0
+python3 -m pip install --upgrade databusclient
 ```
 
 You can then use the client in the command line:
 
 ```bash
 databusclient --help
+databusclient --version # version +1.3.0
 databusclient [delete|deploy|download|manifest|workflow] --help
 ```
 
@@ -156,9 +159,21 @@ Install development dependencies yourself or via [Poetry](https://python-poetry.
 poetry install --with dev
 ```
 
+### Versioning
+
+We use semantic versioning (`major.minor.patch`). When making changes, update the version in `pyproject.toml`: increment major for breaking changes, minor for backward-compatible features, and patch for bug fixes. If the version is unchanged and already published, no new Docker image will be built or published.
+
+#### Publishing a release
+
+Every push to `main` runs the [release workflow](.github/workflows/release.yml). It checks Docker Hub, PyPI, and GitHub Releases for the version and builds only where publication is needed.
+
+Docker Hub gets the version and `latest` image tags. The Python build produces one wheel and one source distribution for PyPI and GitHub Releases. When both Python destinations are missing, PyPI publishes first. GitHub creates the version tag, such as `v1.3.2`, at the commit that triggered the run when it creates the release.
+
+If a release run fails partway through, rerun all jobs from that original run to refresh the publication checks for the same commit.
+
 ### Linting
 
-The used linter is [Ruff](https://ruff.rs/). Ruff is configured in `pyproject.toml` and is enforced in CI (`.github/workflows/ruff.yml`).
+The used linter is [Ruff](https://ruff.rs/). Ruff is configured in pyproject.toml and is enforced in the [CI workflow](.github/workflows/ci.yml).
 
 For development, you can run linting locally with `ruff check .` and optionally auto-format with `ruff format .`.
 
