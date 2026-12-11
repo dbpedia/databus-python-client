@@ -205,13 +205,21 @@ def test_corrupted_file_handling():
     ("target_format", "target_name"),
     [("none", "data.nt"), ("xz", "data.nt.xz")],
 )
+@pytest.mark.parametrize(
+    "source_bytes",
+    [
+        pytest.param(b"invalid gzip data", id="invalid-header"),
+        # The payload exceeds the copy buffer, so some output is written first.
+        pytest.param(gzip.compress(b"test data" * 300_000)[:-4], id="truncated-trailer"),
+    ],
+)
 def test_failed_compression_conversion_preserves_existing_destination(
-    tmp_path, target_format, target_name
+    tmp_path, target_format, target_name, source_bytes
 ):
     source_file = tmp_path / "data.nt.gz"
     target_file = tmp_path / target_name
     original_bytes = b"existing output"
-    source_file.write_bytes(b"invalid gzip data")
+    source_file.write_bytes(source_bytes)
     target_file.write_bytes(original_bytes)
 
     with pytest.raises(RuntimeError, match="^(Decompression|Compression conversion) failed:"):
