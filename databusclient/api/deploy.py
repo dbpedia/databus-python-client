@@ -468,7 +468,7 @@ def deploy(
     Parameters
     ----------
     dataid: Dict[str, Union[List[Dict[str, Union[bool, str, int, float, List]]], str]]
-        The dataid represented as a python dict. Preferably created by the creaateDataset function
+        The dataid represented as a python dict. Preferably created by the create_dataset function
     api_key: str
         the API key of the user noted in the Dataset identifier
     verify_parts: bool
@@ -476,7 +476,7 @@ def deploy(
     log_level: DeployLogLevel
         log level of the deploy output
     debug: bool
-        controls whether output shold be printed to the console (stdout)
+        controls whether output should be printed to the console (stdout)
     """
 
     headers = {"X-API-KEY": f"{api_key}", "Content-Type": "application/json"}
