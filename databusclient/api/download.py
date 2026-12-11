@@ -242,7 +242,7 @@ def _convert_compression_format(
     target_module = COMPRESSION_MODULES[target_format]
 
     print(
-        f"Converting {source_format} → {target_format}: {os.path.basename(source_file)}"
+        f"Converting {source_format} -> {target_format}: {os.path.basename(source_file)}"
     )
 
     chunk_size = 8192

@@ -1,5 +1,7 @@
 """Tests for on-the-fly compression conversion feature"""
 
+import contextlib
+import io
 import os
 import gzip
 import bz2
@@ -91,6 +93,31 @@ def test_convert_compression_format():
         with gzip.open(gz_file, "rb") as f:
             decompressed = f.read()
         assert decompressed == test_data
+
+
+def test_convert_compression_format_with_cp1252_stdout():
+    """The conversion message must print when stdout cannot encode non-ASCII text.
+
+    On Windows, Python writes redirected or piped stdout in the locale code page
+    (cp1252), so a non-ASCII character in the message aborted the conversion.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_data = b"Conversion test with a cp1252 stdout " * 50
+
+        bz2_file = os.path.join(tmpdir, "test.txt.bz2")
+        with bz2.open(bz2_file, "wb") as f:
+            f.write(test_data)
+
+        gz_file = os.path.join(tmpdir, "test.txt.gz")
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        with contextlib.redirect_stdout(stdout):
+            _convert_compression_format(bz2_file, gz_file, "bz2", "gz")
+        stdout.flush()
+
+        assert not os.path.exists(bz2_file)
+        with gzip.open(gz_file, "rb") as f:
+            assert f.read() == test_data
+        assert b"bz2 -> gz" in stdout.buffer.getvalue()
 
 
 def test_convert_gz_to_xz():
