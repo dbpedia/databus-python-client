@@ -72,6 +72,20 @@ def _validate_graph_mode(graph_mode: str | None) -> None:
         )
 
 
+def _normalize_compression(compression: str | None) -> str | None:
+    # The CLI already does this with click.Choice, but workflow steps and
+    # direct API calls pass the value through as is.
+    if not compression:
+        return None
+    normalized = compression.lower()
+    if normalized != "none" and normalized not in COMPRESSION_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported compression: {compression}. "
+            f"Supported: {sorted(COMPRESSION_EXTENSIONS) + ['none']}"
+        )
+    return normalized
+
+
 def _write_graph_sidecars(
     final_file_paths: list[str],
     source_url: str,
@@ -1438,6 +1452,7 @@ def download(
                     the versioned databus-python-client default.
     """
     _validate_graph_mode(graph_mode)
+    compression = _normalize_compression(compression)
     for databusURI in databusURIs:
         host, account, group, artifact, version, file = get_databus_id_parts_from_file_url(databusURI)
 
