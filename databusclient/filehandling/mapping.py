@@ -36,6 +36,7 @@ Per-predicate metadata granularity:
 
 import json
 import os
+from collections.abc import Callable
 
 from rdflib import BNode, Dataset, Graph, Literal, URIRef
 from rdflib.namespace import XSD
@@ -141,6 +142,8 @@ def convert_quads_to_triples(
     output_dir: str,
     input_format: str,
     output_format: str,
+    *,
+    output_path_for_graph: Callable[[str, str], str] | None = None,
 ) -> list:
     """Split RDF quads into per-graph triple files (Layer 3, lossless).
 
@@ -160,6 +163,8 @@ def convert_quads_to_triples(
         output_format: Target triple format name (e.g. 'ntriples', 'turtle',
             'rdf-xml'). Required — no default, matches whatever the user
             specified via --format.
+        output_path_for_graph: Optional function to allocate a unique output
+            path from the graph's filename stem and RDF extension.
 
     Returns:
         List of output file paths created.
@@ -193,14 +198,14 @@ def convert_quads_to_triples(
             if not file_stem:
                 file_stem = "graph"
 
-        out_path = os.path.join(output_dir, file_stem + file_ext)
-
-        # Handle duplicate filenames by appending a counter
-        counter = 1
-        original_out_path = out_path
-        while os.path.exists(out_path):
-            out_path = original_out_path[: -len(file_ext)] + f"_{counter}{file_ext}"
-            counter += 1
+        if output_path_for_graph is None:
+            out_path = os.path.join(output_dir, file_stem + file_ext)
+            counter = 1
+            while os.path.exists(out_path):
+                out_path = os.path.join(output_dir, f"{file_stem}_{counter}{file_ext}")
+                counter += 1
+        else:
+            out_path = output_path_for_graph(file_stem, file_ext)
 
         _triple_handler.write(named_graph, out_path, output_format)
         output_files.append(out_path)
