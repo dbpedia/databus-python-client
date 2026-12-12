@@ -1,11 +1,14 @@
 import json
 import os
 import bz2
+import errno
 import gzip
 import lzma
 from typing import List, Optional, Tuple
 import re
 import shutil
+import stat
+import sys
 import tempfile
 from urllib.parse import urlparse
 
@@ -191,6 +194,46 @@ def _get_converted_filename(
     return filename + target_ext
 
 
+def _preserve_destination_permissions(target_file: str, staged_file: str) -> None:
+    """Keep the destination's ownership, mode, and Linux access ACL."""
+    try:
+        target_stat = os.stat(target_file)
+    except FileNotFoundError:
+        # A new destination keeps the staged file's defaults.
+        return
+
+    if hasattr(os, "chown"):
+        staged_stat = os.stat(staged_file)
+        uid = target_stat.st_uid if target_stat.st_uid != staged_stat.st_uid else -1
+        gid = target_stat.st_gid if target_stat.st_gid != staged_stat.st_gid else -1
+        if (uid, gid) != (-1, -1):
+            # Changing ownership can clear mode bits, so restore the mode afterward.
+            os.chown(staged_file, uid, gid)
+
+    os.chmod(staged_file, stat.S_IMODE(target_stat.st_mode))
+    if sys.platform != "linux":
+        return
+
+    access_acl = "system.posix_acl_access"
+    try:
+        acl = os.getxattr(target_file, access_acl)
+    except OSError as exc:
+        if exc.errno == errno.ENOTSUP:
+            return
+        if exc.errno != errno.ENODATA:
+            raise
+    else:
+        os.setxattr(staged_file, access_acl, acl)
+        return
+
+    # The old destination had no ACL, but the staged file could inherit one.
+    try:
+        os.removexattr(staged_file, access_acl)
+    except OSError as exc:
+        if exc.errno != errno.ENODATA:
+            raise
+
+
 def _convert_compression_format(
     source_file: str, target_file: str, source_format: str, target_format: str
 ) -> None:
@@ -240,15 +283,16 @@ def _convert_compression_format(
     target_dir = os.path.dirname(target_file) or "."
     try:
         with tempfile.TemporaryDirectory(dir=target_dir) as staging_dir:
+            if sys.platform == "linux":
+                # An inherited ACL can restrict the staging directory's owner.
+                mode = stat.S_IMODE(os.stat(staging_dir).st_mode)
+                if mode & stat.S_IRWXU != stat.S_IRWXU:
+                    os.chmod(staging_dir, mode | stat.S_IRWXU)
             staged_file = os.path.join(staging_dir, target_name)
             with source_module.open(source_file, "rb") as source:
                 with open_output(staged_file, "wb") as output:
                     shutil.copyfileobj(source, output)
-            try:
-                shutil.copymode(target_file, staged_file)
-            except FileNotFoundError:
-                # A new destination keeps the staged file's default permissions.
-                pass
+            _preserve_destination_permissions(target_file, staged_file)
             os.replace(staged_file, target_file)
         os.remove(source_file)
     except Exception as exc:
