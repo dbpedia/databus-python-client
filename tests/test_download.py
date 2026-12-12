@@ -1,6 +1,7 @@
 """Download Tests"""
 
 import bz2
+import errno
 import gzip
 import json
 import lzma
@@ -470,4 +471,101 @@ def test_cli_removes_decompressed_scratch_before_recompressing(monkeypatch, tmp_
     payload = gzip.decompress((download_dir / "data.nt.gz").read_bytes())
     assert set(Graph().parse(data=payload, format="nt")) == {
         (URIRef("urn:example:a"), URIRef("urn:example:p"), Literal("alpha"))
+    }
+
+
+@pytest.mark.skipif(not hasattr(os, "pathconf"), reason="requires a filesystem name limit")
+@pytest.mark.parametrize(
+    ("compression", "with_sidecars", "duplicate", "existing_count"),
+    [
+        ("gz", False, False, 0),
+        ("bz2", True, False, 0),
+        ("gz", False, True, 0),
+        ("gz", True, False, 10),
+    ],
+)
+def test_cli_split_fits_complete_filenames(
+    monkeypatch, tmp_path, compression, with_sidecars, duplicate, existing_count
+):
+    url = f"{QUAD_DOWNLOAD_URL}/data.nq"
+    split_dir = tmp_path / QUAD_DOWNLOAD_PATH / "data"
+    split_dir.mkdir(parents=True)
+    name_max = os.pathconf(split_dir, "PC_NAME_MAX")
+    if name_max == -1:
+        pytest.skip("the filesystem has no reported filename limit")
+    extension = f".ttl.{compression}"
+    stem_budget = name_max - len(extension) - (len(".graph") if with_sidecars else 0)
+    stem = "a" * (stem_budget if duplicate else stem_budget + 1)
+    body = f'<urn:example:a> <urn:example:p> "alpha" <https://example.org/one/{stem}> .\n'
+    if duplicate:
+        body += f'<urn:example:b> <urn:example:p> "beta" <https://example.org/two/{stem}> .\n'
+    _mock_download(monkeypatch, {url: body.encode()})
+
+    existing_paths = []
+    for index in range(existing_count):
+        number = f"_{index}" if index else ""
+        name = "a" * (stem_budget - len(number)) + number + extension
+        path = split_dir / name
+        path.write_bytes(b"existing")
+        existing_paths.append(path)
+
+    args = ["download", url, "--localdir", str(tmp_path), "--format", "ttl"]
+    args += ["--compression", compression]
+    if with_sidecars:
+        args += ["--graph-mode", "download-url"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+
+    decompress = gzip.decompress if compression == "gz" else bz2.decompress
+    expected_counters = [0, 1] if duplicate else [existing_count]
+    expected_literals = {Literal("alpha")}
+    if duplicate:
+        expected_literals.add(Literal("beta"))
+    actual_literals = set()
+    expected_entries = existing_count
+    for index in expected_counters:
+        number = f"_{index}" if index else ""
+        name = "a" * (stem_budget - len(number)) + number + extension
+        path = split_dir / name
+        graph = Graph().parse(data=decompress(path.read_bytes()), format="turtle")
+        actual_literals.update(graph.objects())
+        assert f"Published graph file: {path}" in result.output.splitlines()
+        expected_entries += 1
+        if with_sidecars:
+            assert (split_dir / f"{name}.graph").read_text(encoding="utf-8") == url
+            expected_entries += 1
+    assert actual_literals == expected_literals
+    assert len(list(split_dir.iterdir())) == expected_entries
+    for path in existing_paths:
+        assert path.read_bytes() == b"existing"
+
+
+@pytest.mark.skipif(not hasattr(os, "pathconf"), reason="requires a POSIX filename probe")
+def test_cli_split_fits_unicode_filenames(monkeypatch, tmp_path):
+    stem = "é" * 124 + "a"
+    split_dir = tmp_path / QUAD_DOWNLOAD_PATH / "data"
+    split_dir.mkdir(parents=True)
+    for length in range(len(stem), 0, -1):
+        path = split_dir / f"{stem[:length]}.ttl.gz"
+        try:
+            path.touch(exist_ok=False)
+        except OSError as error:
+            if error.errno != errno.ENAMETOOLONG:
+                raise
+        else:
+            path.unlink()
+            break
+    else:
+        pytest.fail("No Unicode filename prefix fits in the output directory")
+
+    url = f"{QUAD_DOWNLOAD_URL}/data.nq"
+    body = f'<urn:example:a> <urn:example:p> "alpha" <https://example.org/one/{stem}> .\n'
+    _mock_download(monkeypatch, {url: body.encode()})
+    result = CliRunner().invoke(
+        app,
+        ["download", url, "--localdir", str(tmp_path), "--format", "ttl", "--compression", "gz"],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert set(Graph().parse(data=gzip.decompress(path.read_bytes()), format="turtle").objects()) == {
+        Literal("alpha")
     }

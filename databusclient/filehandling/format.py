@@ -16,6 +16,7 @@ import csv
 import os
 import shutil
 import warnings
+from collections.abc import Callable
 from typing import Optional
 
 from rdflib import Dataset, Graph
@@ -481,6 +482,8 @@ def convert_file(
     convert_format: str,
     graph_name: str = None,
     base_uri: str = None,
+    *,
+    split_output_path: Callable[[str, str], str] | None = None,
 ) -> list[str] | None:
     """Main conversion dispatcher called from the download pipeline.
 
@@ -504,6 +507,8 @@ def convert_file(
         convert_format: Target format name or alias (CLI format string).
         graph_name: Named graph URI for Triple -> Quad conversion.
         base_uri: Base URI for CSV -> Triple conversion.
+        split_output_path: Optional function to allocate a split output path
+                           from the graph's filename stem and RDF extension.
 
     Returns:
         The files created by a Quad -> Triple split, or None for other conversions.
@@ -567,7 +572,11 @@ def convert_file(
     # Quad -> Triple (output_file used as output subdirectory)
     if input_class == "quads" and output_class == "triples":
         return _mapping.convert_quads_to_triples(
-            input_file, output_file, input_format, convert_format
+            input_file,
+            output_file,
+            input_format,
+            convert_format,
+            output_path_for_graph=split_output_path,
         )
 
     # Triple -> TSD

@@ -1,6 +1,7 @@
 import json
 import os
 import bz2
+import errno
 import gzip
 import lzma
 from typing import List, Optional, Tuple
@@ -51,6 +52,7 @@ DEFAULT_USER_AGENT = (
 )
 
 GRAPH_MODES = {"download-url"}
+GRAPH_SIDECAR_EXTENSION = ".graph"
 
 
 def _get_download_directory(url: str, localDir: str | None) -> str:
@@ -90,28 +92,62 @@ def _write_graph_sidecars(
 
     if graph_mode == "download-url":
         for final_file_path in final_file_paths:
-            with open(f"{final_file_path}.graph", "w", encoding="utf-8") as f:
+            with open(final_file_path + GRAPH_SIDECAR_EXTENSION, "w", encoding="utf-8") as f:
                 f.write(source_url)
 
 
+def _fit_split_stem(directory: str, stem: str, suffix: str) -> str:
+    """Keep the longest prefix that fits with the suffix on this filesystem."""
+
+    def fits(length: int) -> bool:
+        path = os.path.join(directory, stem[:length] + suffix)
+        try:
+            os.lstat(path)
+        except OSError as error:
+            # Windows can report ERROR_FILENAME_EXCED_RANGE as FileNotFoundError.
+            if (
+                error.errno == errno.ENAMETOOLONG
+                or getattr(error, "winerror", None) == 206
+            ):
+                return False
+            if not isinstance(error, FileNotFoundError):
+                raise
+        return True
+
+    if fits(len(stem)):
+        return stem
+    lower, upper = 0, len(stem)
+    while upper - lower > 1:
+        middle = (lower + upper) // 2
+        if fits(middle):
+            lower = middle
+        else:
+            upper = middle
+    return stem[: max(1, lower)]
+
+
 def _publish_split_outputs(
-    staged_paths: list[str], output_dir: str, extension: str, with_sidecars: bool
+    staged_paths: list[str],
+    graph_stems: list[str],
+    output_dir: str,
+    extension: str,
+    with_sidecars: bool,
 ) -> list[str]:
     """Move staged outputs into place without overwriting existing files."""
     final_paths = []
+    sidecar_ext = GRAPH_SIDECAR_EXTENSION if with_sidecars else ""
     with ExitStack() as rollback:
-        for staged_path in staged_paths:
-            basename = os.path.basename(staged_path)
-            stem = basename.removesuffix(extension)
+        for staged_path, stem in zip(staged_paths, graph_stems, strict=True):
             for counter in count():
-                name = f"{stem}_{counter}{extension}" if counter else basename
-                final_path = os.path.join(output_dir, name)
-                sidecar = f"{final_path}.graph"
+                suffix = f"_{counter}{extension}" if counter else extension
+                fitted_stem = _fit_split_stem(output_dir, stem, suffix + sidecar_ext)
+                final_path = os.path.join(output_dir, fitted_stem + suffix)
+                sidecar = final_path + GRAPH_SIDECAR_EXTENSION
                 if os.path.lexists(final_path) or os.path.lexists(sidecar):
                     continue
                 moves = [(staged_path, final_path)]
                 if with_sidecars:
-                    moves.append((f"{staged_path}.graph", sidecar))
+                    moves.append((staged_path + GRAPH_SIDECAR_EXTENSION, sidecar))
 
                 with ExitStack() as reservations:
                     try:
@@ -806,12 +842,20 @@ def _download_file(
             else:
                 converted_path = os.path.join(localDir, converted_basename)
 
+            graph_stems: list[str] = []
+
+            def stage_graph(stem: str, extension: str) -> str:
+                # Apply graph-derived names only when publishing to the destination.
+                graph_stems.append(stem)
+                return os.path.join(converted_path, f"{len(graph_stems)}{extension}")
+
             split_paths = convert_file(
                 conversion_input_path,
                 converted_path,
                 convert_format,
                 graph_name=graph_name,
                 base_uri=base_uri,
+                split_output_path=stage_graph if is_quad_to_triple else None,
             )
             if temp_decompressed_path is not None:
                 os.remove(temp_decompressed_path)
@@ -827,7 +871,7 @@ def _download_file(
                     target_ext += COMPRESSION_EXTENSIONS[final_compression]
                 _write_graph_sidecars(split_paths, source_url, graph_mode)
                 final_paths = _publish_split_outputs(
-                    split_paths, output_dir, target_ext, graph_mode is not None
+                    split_paths, graph_stems, output_dir, target_ext, graph_mode is not None
                 )
                 for path in final_paths:
                     print(f"Published graph file: {path}")
