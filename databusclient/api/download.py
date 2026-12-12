@@ -10,6 +10,7 @@ import shutil
 import tempfile
 from contextlib import ExitStack
 from itertools import count
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
@@ -126,18 +127,53 @@ def _fit_split_stem(directory: str, stem: str, suffix: str) -> str:
     return stem[: max(1, lower)]
 
 
+class _SplitStaging:
+    """Reserve short, flat scratch paths on the destination filesystem."""
+
+    def __init__(self, directory: str, cleanup: ExitStack):
+        self.directory = directory
+        self._cleanup = cleanup
+        self._counter = count()
+        self._pending: set[str] = set()
+
+    def reserve(self) -> str:
+        # Graph filenames cannot start with '~'. No format suffix is needed
+        # because serialization and compression both take an explicit format.
+        for counter in self._counter:
+            path = os.path.join(self.directory, f"~{counter:x}")
+            try:
+                with open(path, "xb"):
+                    self._pending.add(path)
+                    self._cleanup.callback(self._discard, path)
+            except FileExistsError:
+                continue
+            return path
+
+    def _discard(self, path: str) -> None:
+        if path in self._pending:
+            Path(path).unlink(missing_ok=True)
+
+    def remove(self, path: str) -> None:
+        os.remove(path)
+        self._pending.remove(path)
+
+    def replace(self, path: str, destination: str) -> None:
+        os.replace(path, destination)
+        # Another download can now reserve this scratch name.
+        self._pending.remove(path)
+
+
 def _publish_split_outputs(
-    staged_paths: list[str],
-    graph_stems: list[str],
-    output_dir: str,
+    staged_outputs: list[tuple[str, str, str | None]],
+    staging: _SplitStaging,
     extension: str,
-    with_sidecars: bool,
 ) -> list[str]:
     """Move staged outputs into place without overwriting existing files."""
+    output_dir = staging.directory
     final_paths = []
-    sidecar_ext = GRAPH_SIDECAR_EXTENSION if with_sidecars else ""
     with ExitStack() as rollback:
-        for staged_path, stem in zip(staged_paths, graph_stems, strict=True):
+        for stem, staged_path, staged_sidecar in staged_outputs:
+            sidecar_ext = GRAPH_SIDECAR_EXTENSION if staged_sidecar is not None else ""
             for counter in count():
                 suffix = f"_{counter}{extension}" if counter else extension
                 fitted_stem = _fit_split_stem(output_dir, stem, suffix + sidecar_ext)
@@ -146,8 +182,8 @@ def _publish_split_outputs(
                 if os.path.lexists(final_path) or os.path.lexists(sidecar):
                     continue
                 moves = [(staged_path, final_path)]
-                if with_sidecars:
-                    moves.append((staged_path + GRAPH_SIDECAR_EXTENSION, sidecar))
+                if staged_sidecar is not None:
+                    moves.append((staged_sidecar, sidecar))
 
                 with ExitStack() as reservations:
                     try:
@@ -158,7 +194,7 @@ def _publish_split_outputs(
                         continue
 
                     for source, destination in moves:
-                        os.replace(source, destination)
+                        staging.replace(source, destination)
                     # Keep rollback active until every graph is published.
                     rollback.enter_context(reservations.pop_all())
                     final_paths.append(final_path)
@@ -167,15 +203,27 @@ def _publish_split_outputs(
     return final_paths
 
 
-def _compress_converted_file(path: str, compression: str) -> str:
-    """Compress a serialized file and return the compressed path."""
-    compressed_path = path + COMPRESSION_EXTENSIONS[compression]
+def _write_compressed_file(
+    path: str, compressed_path: str, compression: str, *, store_filename: bool = True
+) -> None:
     print(
         f"Recompressing {os.path.basename(path)} -> {os.path.basename(compressed_path)}..."
     )
-    with open(path, "rb") as source:
-        with COMPRESSION_MODULES[compression].open(compressed_path, "wb") as target:
+    with ExitStack() as streams:
+        source = streams.enter_context(open(path, "rb"))
+        if compression == "gz" and not store_filename:
+            raw_target = streams.enter_context(open(compressed_path, "wb"))
+            compressor = gzip.GzipFile(filename="", mode="wb", fileobj=raw_target)
+        else:
+            compressor = COMPRESSION_MODULES[compression].open(compressed_path, "wb")
+        with compressor as target:
             shutil.copyfileobj(source, target)
+
+
+def _compress_converted_file(path: str, compression: str) -> str:
+    """Compress a serialized file and return the compressed path."""
+    compressed_path = path + COMPRESSION_EXTENSIONS[compression]
+    _write_compressed_file(path, compressed_path, compression)
     os.remove(path)
     return compressed_path
 
@@ -827,27 +875,22 @@ def _download_file(
             final_compression = None
 
         converted_basename = get_converted_filename(file, convert_format)
-        with ExitStack() as staging:
+        with ExitStack() as cleanup:
             if is_quad_to_triple:
                 # Strip format and compression extensions (e.g. "data.nq.gz" -> "data").
                 target_ext = FORMAT_TO_EXTENSION[normalized_convert_format]
                 output_stem = converted_basename.removesuffix(target_ext)
-                output_dir = os.path.join(localDir, output_stem)
-                os.makedirs(output_dir, exist_ok=True)
-
-                # Stage on the destination filesystem for publishing with os.replace.
-                converted_path = staging.enter_context(
-                    tempfile.TemporaryDirectory(dir=output_dir)
-                )
+                converted_path = os.path.join(localDir, output_stem)
+                staging = _SplitStaging(converted_path, cleanup)
             else:
                 converted_path = os.path.join(localDir, converted_basename)
 
             graph_stems: list[str] = []
 
-            def stage_graph(stem: str, extension: str) -> str:
+            def stage_graph(stem: str, _extension: str) -> str:
                 # Apply graph-derived names only when publishing to the destination.
                 graph_stems.append(stem)
-                return os.path.join(converted_path, f"{len(graph_stems)}{extension}")
+                return staging.reserve()
 
             split_paths = convert_file(
                 conversion_input_path,
@@ -864,15 +907,22 @@ def _download_file(
             if is_quad_to_triple:
                 assert split_paths is not None
                 if final_compression is not None:
-                    split_paths = [
-                        _compress_converted_file(path, final_compression)
-                        for path in split_paths
-                    ]
                     target_ext += COMPRESSION_EXTENSIONS[final_compression]
-                _write_graph_sidecars(split_paths, source_url, graph_mode)
-                final_paths = _publish_split_outputs(
-                    split_paths, graph_stems, output_dir, target_ext, graph_mode is not None
-                )
+                staged_outputs = []
+                for stem, path in zip(graph_stems, split_paths, strict=True):
+                    if final_compression is not None:
+                        compressed_path = staging.reserve()
+                        _write_compressed_file(
+                            path, compressed_path, final_compression, store_filename=False
+                        )
+                        staging.remove(path)
+                        path = compressed_path
+                    staged_sidecar = None
+                    if graph_mode is not None:
+                        staged_sidecar = staging.reserve()
+                        Path(staged_sidecar).write_text(source_url, encoding="utf-8")
+                    staged_outputs.append((stem, path, staged_sidecar))
+                final_paths = _publish_split_outputs(staged_outputs, staging, target_ext)
                 for path in final_paths:
                     print(f"Published graph file: {path}")
             else:

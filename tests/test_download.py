@@ -6,6 +6,7 @@ import gzip
 import json
 import lzma
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -308,6 +309,8 @@ def test_cli_compresses_each_graph_after_quad_split(
     for graph_name, subject in (("alpha", "a"), ("beta", "b")):
         name = f"{graph_name}{extension}"
         payload = (split_dir / name).read_bytes()
+        if output_codec == "gz":
+            assert not payload[3] & 0x08  # No original filename in the gzip header.
         if output_codec:
             payload = codecs[output_codec].decompress(payload)
         graph = Graph().parse(data=payload, format="turtle")
@@ -325,6 +328,53 @@ def test_cli_compresses_each_graph_after_quad_split(
     assert entry["dataid:byteSize"] == len(body)
 
 
+@pytest.mark.skipif(not hasattr(os, "pathconf"), reason="requires a filesystem path limit")
+@pytest.mark.parametrize(
+    ("compression", "with_sidecars"), [(None, False), ("gz", False), ("bz2", True)]
+)
+def test_cli_split_fits_deep_destination(monkeypatch, tmp_path, compression, with_sidecars):
+    path_max = os.pathconf(tmp_path, "PC_PATH_MAX")
+    if path_max == -1:
+        pytest.skip("the filesystem has no reported path limit")
+
+    extension = f".ttl.{compression}" if compression else ".ttl"
+    relative_output = Path(QUAD_DOWNLOAD_PATH) / "data" / f"a{extension}"
+    if with_sidecars:
+        relative_output = relative_output.with_name(relative_output.name + ".graph")
+
+    local_dir = tmp_path
+    while (remaining := path_max - 1 - len(os.fsencode(local_dir / relative_output))) > 1:
+        local_dir /= "d" * min(remaining - 1, 120)
+
+    url = f"{QUAD_DOWNLOAD_URL}/data.nq"
+    body = QUAD_DOWNLOAD_BODY.replace(b"/alpha>", b"/a>").replace(b"/beta>", b"/b>")
+    _mock_download(monkeypatch, {url: body})
+    args = ["download", url, "--localdir", str(local_dir), "--format", "ttl"]
+    if compression:
+        args += ["--compression", compression]
+    if with_sidecars:
+        args += ["--graph-mode", "download-url"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+
+    split_dir = local_dir / QUAD_DOWNLOAD_PATH / "data"
+    expected_names = []
+    codecs = {"gz": gzip, "bz2": bz2}
+    for name, literal in (("a", "alpha"), ("b", "beta")):
+        path = split_dir / f"{name}{extension}"
+        payload = path.read_bytes()
+        if compression:
+            payload = codecs[compression].decompress(payload)
+        assert list(Graph().parse(data=payload, format="turtle").objects()) == [Literal(literal)]
+        expected_names.append(path.name)
+        if with_sidecars:
+            sidecar = path.with_name(path.name + ".graph")
+            assert sidecar.read_text(encoding="utf-8") == url
+            expected_names.append(sidecar.name)
+    assert sorted(p.name for p in split_dir.iterdir()) == sorted(expected_names)
+    assert list(split_dir.parent.iterdir()) == [split_dir]
+
+
 def test_cli_compresses_a_default_graph_without_renaming_it(monkeypatch, tmp_path):
     import databusclient.api.download as dl
 
@@ -336,9 +386,15 @@ def test_cli_compresses_a_default_graph_without_renaming_it(monkeypatch, tmp_pat
     split_dir = tmp_path / "out" / QUAD_DOWNLOAD_PATH / "data"
     convert_file = dl.convert_file
 
-    def check_staging_path(input_file, output_dir, *args, **kwargs):
-        assert Path(output_dir).resolve().parent == split_dir
-        return convert_file(input_file, output_dir, *args, **kwargs)
+    def check_staging_path(input_file, output_dir, *args, split_output_path, **kwargs):
+        def check_graph_path(stem, extension):
+            path = split_output_path(stem, extension)
+            assert Path(path).resolve().parent == split_dir
+            return path
+
+        return convert_file(
+            input_file, output_dir, *args, split_output_path=check_graph_path, **kwargs
+        )
 
     monkeypatch.setattr(dl, "convert_file", check_staging_path)
     result = CliRunner().invoke(
@@ -363,6 +419,7 @@ def test_cli_split_preserves_existing_outputs_and_sidecars(monkeypatch, tmp_path
     (split_dir / "alpha.ttl.gz.graph").write_text("first download", encoding="utf-8")
     (split_dir / "alpha_1.ttl.gz").write_bytes(existing_data)
     (split_dir / "beta.ttl.gz.graph").write_text("second download", encoding="utf-8")
+    (split_dir / "~0").write_bytes(b"reserved by another download")
 
     result = CliRunner().invoke(
         app,
@@ -378,6 +435,7 @@ def test_cli_split_preserves_existing_outputs_and_sidecars(monkeypatch, tmp_path
     assert (split_dir / "alpha.ttl.gz.graph").read_text(encoding="utf-8") == "first download"
     assert (split_dir / "beta.ttl.gz.graph").read_text(encoding="utf-8") == "second download"
     assert not (split_dir / "beta.ttl.gz").exists()
+    assert (split_dir / "~0").read_bytes() == b"reserved by another download"
     for graph_name, suffix in (("alpha", 2), ("beta", 1)):
         output = split_dir / f"{graph_name}_{suffix}.ttl.gz"
         assert f"Published graph file: {output}" in result.output.splitlines()
@@ -400,20 +458,20 @@ def test_cli_split_failure_preserves_source_and_earlier_outputs(
     existing_path.write_bytes(b"previous output")
     manifest_path = tmp_path / "download.jsonld"
 
-    gzip_open = gzip.open
+    copyfileobj = shutil.copyfileobj
     replace = os.replace
     message = f"test {failure_step} failure"
     write_count = 0
     sidecar_count = 0
 
-    def fail_second_compression(filename, mode):
+    def fail_second_compression(source, target):
         nonlocal write_count
-        if mode == "wb":
+        if isinstance(target, gzip.GzipFile):
             write_count += 1
             if write_count == 2:
-                Path(filename).write_bytes(b"partial output")
+                target.write(b"partial output")
                 raise OSError(message)
-        return gzip_open(filename, mode)
+        return copyfileobj(source, target)
 
     def fail_second_sidecar(source, destination):
         nonlocal sidecar_count
@@ -424,7 +482,7 @@ def test_cli_split_failure_preserves_source_and_earlier_outputs(
         return replace(source, destination)
 
     if failure_step == "compression":
-        monkeypatch.setattr(gzip, "open", fail_second_compression)
+        monkeypatch.setattr(shutil, "copyfileobj", fail_second_compression)
     else:
         monkeypatch.setattr(os, "replace", fail_second_sidecar)
     result = CliRunner().invoke(
