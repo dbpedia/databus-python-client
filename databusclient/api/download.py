@@ -4,13 +4,14 @@ import bz2
 import errno
 import gzip
 import lzma
-from typing import List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 import re
 import shutil
 import tempfile
 from contextlib import ExitStack
-from itertools import count
+from itertools import count, product
 from pathlib import Path
+from string import ascii_lowercase, digits
 from urllib.parse import urlparse
 
 import requests
@@ -97,8 +98,8 @@ def _write_graph_sidecars(
                 f.write(source_url)
 
 
-def _fit_split_stem(directory: str, stem: str, suffix: str) -> str:
-    """Keep the longest prefix that fits with the suffix on this filesystem."""
+def _fit_split_stem(directory: str, stem: str, suffix: str) -> str | None:
+    """Return the longest nonempty prefix that fits with the suffix, or None."""
 
     def fits(length: int) -> bool:
         path = os.path.join(directory, stem[:length] + suffix)
@@ -115,7 +116,7 @@ def _fit_split_stem(directory: str, stem: str, suffix: str) -> str:
                 raise
         return True
 
-    if fits(len(stem)):
+    if stem and fits(len(stem)):
         return stem
     lower, upper = 0, len(stem)
     while upper - lower > 1:
@@ -124,7 +125,29 @@ def _fit_split_stem(directory: str, stem: str, suffix: str) -> str:
             lower = middle
         else:
             upper = middle
-    return stem[: max(1, lower)]
+    return stem[:lower] if lower else None
+
+
+def _split_output_names(
+    directory: str, stem: str, extension: str, sidecar_ext: str
+) -> Iterator[str]:
+    complete_extension = extension + sidecar_ext
+    for counter in count():
+        number = f"_{counter}" if counter else ""
+        fitted_stem = _fit_split_stem(directory, stem, number + complete_extension)
+        if fitted_stem is None:
+            break
+        yield fitted_stem + number + extension
+
+    # A tight path limit can leave room for a short basename but no number
+    # after the graph stem. Try compact ASCII basenames in increasing length.
+    for width in count(1):
+        probe = "0" * width
+        if _fit_split_stem(directory, probe, complete_extension) != probe:
+            error = errno.ENAMETOOLONG if width == 1 else errno.EEXIST
+            raise OSError(error, f"No available filename for split graph {stem!r}", directory)
+        for characters in product(digits + ascii_lowercase, repeat=width):
+            yield "".join(characters) + extension
 
 
 class _SplitStaging:
@@ -174,10 +197,8 @@ def _publish_split_outputs(
     with ExitStack() as rollback:
         for stem, staged_path, staged_sidecar in staged_outputs:
             sidecar_ext = GRAPH_SIDECAR_EXTENSION if staged_sidecar is not None else ""
-            for counter in count():
-                suffix = f"_{counter}{extension}" if counter else extension
-                fitted_stem = _fit_split_stem(output_dir, stem, suffix + sidecar_ext)
-                final_path = os.path.join(output_dir, fitted_stem + suffix)
+            for name in _split_output_names(output_dir, stem, extension, sidecar_ext):
+                final_path = os.path.join(output_dir, name)
                 sidecar = final_path + GRAPH_SIDECAR_EXTENSION
                 if os.path.lexists(final_path) or os.path.lexists(sidecar):
                     continue

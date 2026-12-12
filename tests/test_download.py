@@ -330,9 +330,18 @@ def test_cli_compresses_each_graph_after_quad_split(
 
 @pytest.mark.skipif(not hasattr(os, "pathconf"), reason="requires a filesystem path limit")
 @pytest.mark.parametrize(
-    ("compression", "with_sidecars"), [(None, False), ("gz", False), ("bz2", True)]
+    ("compression", "with_sidecars", "collision"),
+    [
+        (None, False, False),
+        ("gz", False, False),
+        ("bz2", True, False),
+        ("gz", False, True),
+        ("bz2", True, True),
+    ],
 )
-def test_cli_split_fits_deep_destination(monkeypatch, tmp_path, compression, with_sidecars):
+def test_cli_split_fits_deep_destination(
+    monkeypatch, tmp_path, compression, with_sidecars, collision
+):
     path_max = os.pathconf(tmp_path, "PC_PATH_MAX")
     if path_max == -1:
         pytest.skip("the filesystem has no reported path limit")
@@ -346,6 +355,19 @@ def test_cli_split_fits_deep_destination(monkeypatch, tmp_path, compression, wit
     while (remaining := path_max - 1 - len(os.fsencode(local_dir / relative_output))) > 1:
         local_dir /= "d" * min(remaining - 1, 120)
 
+    split_dir = local_dir / QUAD_DOWNLOAD_PATH / "data"
+    alpha_name = "a"
+    existing_files = {}
+    if collision:
+        split_dir.mkdir(parents=True)
+        existing_files[f"a{extension}"] = b"previous output"
+        alpha_name = "0"
+        if with_sidecars:
+            existing_files[f"0{extension}.graph"] = b"previous sidecar"
+            alpha_name = "1"
+        for name, contents in existing_files.items():
+            (split_dir / name).write_bytes(contents)
+
     url = f"{QUAD_DOWNLOAD_URL}/data.nq"
     body = QUAD_DOWNLOAD_BODY.replace(b"/alpha>", b"/a>").replace(b"/beta>", b"/b>")
     _mock_download(monkeypatch, {url: body})
@@ -357,10 +379,9 @@ def test_cli_split_fits_deep_destination(monkeypatch, tmp_path, compression, wit
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, (result.output, result.exception)
 
-    split_dir = local_dir / QUAD_DOWNLOAD_PATH / "data"
-    expected_names = []
+    expected_names = list(existing_files)
     codecs = {"gz": gzip, "bz2": bz2}
-    for name, literal in (("a", "alpha"), ("b", "beta")):
+    for name, literal in ((alpha_name, "alpha"), ("b", "beta")):
         path = split_dir / f"{name}{extension}"
         payload = path.read_bytes()
         if compression:
@@ -371,6 +392,8 @@ def test_cli_split_fits_deep_destination(monkeypatch, tmp_path, compression, wit
             sidecar = path.with_name(path.name + ".graph")
             assert sidecar.read_text(encoding="utf-8") == url
             expected_names.append(sidecar.name)
+    for name, contents in existing_files.items():
+        assert (split_dir / name).read_bytes() == contents
     assert sorted(p.name for p in split_dir.iterdir()) == sorted(expected_names)
     assert list(split_dir.parent.iterdir()) == [split_dir]
 
