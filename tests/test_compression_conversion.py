@@ -4,6 +4,7 @@ import os
 import gzip
 import bz2
 import lzma
+import stat
 import tempfile
 import pytest
 from databusclient.api.download import (
@@ -229,6 +230,27 @@ def test_failed_compression_conversion_preserves_existing_destination(
     assert target_file.exists(), "Compression failure deleted the existing destination"
     assert target_file.read_bytes() == original_bytes
     assert set(tmp_path.iterdir()) == {source_file, target_file}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX file permissions")
+@pytest.mark.parametrize(
+    "existing_mode", [0o600, 0o664, None], ids=["private", "group-writable", "new-file"]
+)
+def test_compression_conversion_preserves_destination_mode(tmp_path, existing_mode):
+    source_file = tmp_path / "data.nt.gz"
+    target_file = tmp_path / "data.nt"
+    source_file.write_bytes(gzip.compress(b"replacement data"))
+
+    expected_mode = stat.S_IMODE(source_file.stat().st_mode)
+    if existing_mode is not None:
+        target_file.write_bytes(b"previous data")
+        target_file.chmod(existing_mode)
+        expected_mode = existing_mode
+
+    _convert_compression_format(str(source_file), str(target_file), "gz", "none")
+
+    assert target_file.read_bytes() == b"replacement data"
+    assert stat.S_IMODE(target_file.stat().st_mode) == expected_mode
 
 
 def test_should_convert_compression_none_on_compressed():

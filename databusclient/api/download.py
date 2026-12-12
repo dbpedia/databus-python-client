@@ -244,6 +244,11 @@ def _convert_compression_format(
             with source_module.open(source_file, "rb") as source:
                 with open_output(staged_file, "wb") as output:
                     shutil.copyfileobj(source, output)
+            try:
+                shutil.copymode(target_file, staged_file)
+            except FileNotFoundError:
+                # A new destination keeps the staged file's default permissions.
+                pass
             os.replace(staged_file, target_file)
         os.remove(source_file)
     except Exception as exc:
