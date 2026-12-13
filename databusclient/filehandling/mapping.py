@@ -445,8 +445,13 @@ def _build_object(value: str, meta: dict):
     if value.startswith("_:"):
         return BNode(value[2:])
 
-    # URI
-    if value.startswith("http://") or value.startswith("https://"):
+    # URI — only when the value is a bare http(s) IRI. A value that merely
+    # starts with http(s) but contains whitespace is not a valid URI; treat it
+    # as a literal so it round-trips instead of producing an unserializable
+    # URIRef (URIRef.n3() rejects spaces).
+    if (value.startswith("http://") or value.startswith("https://")) and not any(
+        c.isspace() for c in value
+    ):
         return URIRef(value)
 
     # Literal with datatype from companion file
