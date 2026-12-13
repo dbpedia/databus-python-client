@@ -474,3 +474,53 @@ def test_mapping_quads_to_csv_and_back():
             f"Graph URIs in CSV do not match original. "
             f"Expected: {original_graph_uris}, got: {csv_graphs}"
         )
+
+
+def test_mapping_csv_round_trip_preserves_literal_whitespace():
+    """RDF -> CSV -> RDF must preserve leading/trailing/internal whitespace.
+
+    Regression test: convert_csv_to_rdf previously called .strip() on every
+    cell value, silently corrupting literals such as "  padded  " into
+    "padded" (and mangling whitespace-padded members of multi-valued,
+    pipe-separated cells). The CSV writer already quotes these values, so the
+    round trip must be lossless for whitespace that is part of the literal.
+    """
+    ttl = (
+        "@prefix ex: <http://example.org/> .\n"
+        'ex:s1 ex:padded "  hello world  " .\n'
+        'ex:s2 ex:leading " leading" .\n'
+        'ex:s3 ex:trailing "trailing " .\n'
+        'ex:s4 ex:multi "a", " b ", "c" .\n'
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        source = os.path.join(tmpdir, "ws.ttl")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write(ttl)
+
+        g_original = triple_handler.read(source, "turtle")
+
+        csv_path = os.path.join(tmpdir, "ws.csv")
+        convert_rdf_to_csv(source, csv_path, "turtle", "csv")
+
+        nt_path = os.path.join(tmpdir, "ws_roundtrip.nt")
+        convert_csv_to_rdf(
+            csv_path, nt_path, "csv", "ntriples",
+            base_uri="http://example.org",
+        )
+
+        g_roundtrip = triple_handler.read(nt_path, "ntriples")
+
+        # No triples lost and none altered: the exact literal strings survive.
+        assert g_original.isomorphic(g_roundtrip), (
+            "Whitespace-padded literals were corrupted during the "
+            "RDF -> CSV -> RDF round trip"
+        )
+
+        # Explicitly assert the padded values are intact (guards against a
+        # future re-introduction of value stripping).
+        objects = {str(o) for o in g_roundtrip.objects()}
+        assert "  hello world  " in objects
+        assert " leading" in objects
+        assert "trailing " in objects
+        assert " b " in objects
