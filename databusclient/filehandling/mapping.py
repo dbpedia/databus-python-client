@@ -404,17 +404,21 @@ def convert_csv_to_rdf(
 
         # Build triples for each predicate column
         for col_idx, pred_uri in predicate_columns:
-            cell = row[col_idx].strip() if col_idx < len(row) else ""
-            if not cell:
+            cell = row[col_idx] if col_idx < len(row) else ""
+            # An empty cell means the predicate is absent for this subject, so
+            # skip it. Test emptiness on a stripped copy *without* mutating the
+            # cell: stripping the value itself silently corrupts literals that
+            # legitimately contain leading or trailing whitespace.
+            if not cell.strip():
                 continue
 
             predicate = URIRef(pred_uri)
             meta = column_metadata.get(pred_uri, {})
 
-            # Split multi-valued cells
+            # Split multi-valued cells. Preserve whitespace inside each value;
+            # only skip segments that are entirely blank.
             for val in cell.split("|"):
-                val = val.strip()
-                if not val:
+                if not val.strip():
                     continue
 
                 obj = _build_object(val, meta)
@@ -441,8 +445,13 @@ def _build_object(value: str, meta: dict):
     if value.startswith("_:"):
         return BNode(value[2:])
 
-    # URI
-    if value.startswith("http://") or value.startswith("https://"):
+    # URI — only when the value is a bare http(s) IRI. A value that merely
+    # starts with http(s) but contains whitespace is not a valid URI; treat it
+    # as a literal so it round-trips instead of producing an unserializable
+    # URIRef (URIRef.n3() rejects spaces).
+    if (value.startswith("http://") or value.startswith("https://")) and not any(
+        c.isspace() for c in value
+    ):
         return URIRef(value)
 
     # Literal with datatype from companion file

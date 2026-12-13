@@ -474,3 +474,97 @@ def test_mapping_quads_to_csv_and_back():
             f"Graph URIs in CSV do not match original. "
             f"Expected: {original_graph_uris}, got: {csv_graphs}"
         )
+
+
+def test_mapping_csv_round_trip_preserves_literal_whitespace():
+    """RDF -> CSV -> RDF must preserve leading/trailing/internal whitespace.
+
+    Regression test: convert_csv_to_rdf previously called .strip() on every
+    cell value, silently corrupting literals such as "  padded  " into
+    "padded" (and mangling whitespace-padded members of multi-valued,
+    pipe-separated cells). The CSV writer already quotes these values, so the
+    round trip must be lossless for whitespace that is part of the literal.
+    """
+    ttl = (
+        "@prefix ex: <http://example.org/> .\n"
+        'ex:s1 ex:padded "  hello world  " .\n'
+        'ex:s2 ex:leading " leading" .\n'
+        'ex:s3 ex:trailing "trailing " .\n'
+        'ex:s4 ex:multi "a", " b ", "c" .\n'
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        source = os.path.join(tmpdir, "ws.ttl")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write(ttl)
+
+        g_original = triple_handler.read(source, "turtle")
+
+        csv_path = os.path.join(tmpdir, "ws.csv")
+        convert_rdf_to_csv(source, csv_path, "turtle", "csv")
+
+        nt_path = os.path.join(tmpdir, "ws_roundtrip.nt")
+        convert_csv_to_rdf(
+            csv_path, nt_path, "csv", "ntriples",
+            base_uri="http://example.org",
+        )
+
+        g_roundtrip = triple_handler.read(nt_path, "ntriples")
+
+        # No triples lost and none altered: the exact literal strings survive.
+        assert g_original.isomorphic(g_roundtrip), (
+            "Whitespace-padded literals were corrupted during the "
+            "RDF -> CSV -> RDF round trip"
+        )
+
+        # Explicitly assert the padded values are intact (guards against a
+        # future re-introduction of value stripping).
+        objects = {str(o) for o in g_roundtrip.objects()}
+        assert "  hello world  " in objects
+        assert " leading" in objects
+        assert "trailing " in objects
+        assert " b " in objects
+
+
+def test_mapping_csv_whitespace_bearing_uri_like_literal_stays_literal():
+    """A literal whose text starts with http(s) but contains whitespace must
+    round-trip as a literal, not crash.
+
+    Regression test: once cell values are no longer stripped, a literal such as
+    "http://example.org/a " (trailing space) would otherwise be classified as a
+    URI and become URIRef("http://example.org/a "), which N-Triples
+    serialization rejects. Whitespace-bearing URI-like text is not a valid URI,
+    so it must stay a Literal.
+    """
+    # Both a trailing space and an internal space make the text an invalid URI;
+    # each previously became a URIRef and crashed N-Triples serialization.
+    ttl = (
+        "@prefix ex: <http://example.org/> .\n"
+        'ex:s ex:p "http://example.org/a " .\n'
+        'ex:s ex:q "http://example.org/a b" .\n'
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        source = os.path.join(tmpdir, "urilike.ttl")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write(ttl)
+
+        g_original = triple_handler.read(source, "turtle")
+
+        csv_path = os.path.join(tmpdir, "urilike.csv")
+        convert_rdf_to_csv(source, csv_path, "turtle", "csv")
+
+        nt_path = os.path.join(tmpdir, "urilike_roundtrip.nt")
+        # Must not raise while serializing.
+        convert_csv_to_rdf(
+            csv_path, nt_path, "csv", "ntriples",
+            base_uri="http://example.org",
+        )
+
+        g_roundtrip = triple_handler.read(nt_path, "ntriples")
+
+        from rdflib import Literal
+        objs = sorted(str(o) for o in g_roundtrip.objects())
+        assert objs == ["http://example.org/a ", "http://example.org/a b"]
+        assert all(isinstance(o, Literal) for o in g_roundtrip.objects())
+        assert g_original.isomorphic(g_roundtrip)
