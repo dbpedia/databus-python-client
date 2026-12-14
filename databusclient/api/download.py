@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from databusclient.version import __version__
 
 from databusclient.api.utils import (
+    ApiKeySession,
     fetch_databus_jsonld,
     get_databus_id_parts_from_file_url,
     compute_sha256_and_length,
@@ -344,21 +345,7 @@ class DownloadAuthError(Exception):
     """Raised when an authorization problem occurs during download."""
 
 
-class _DownloadApiKeySession(requests.Session):
-    """Apply Requests' redirect credential rules to the Databus API key."""
-
-    def __init__(self, protected_url: str, api_key: str):
-        super().__init__()
-        self.protected_url = protected_url
-        self.api_key = api_key
-
-    def send(self, request: requests.PreparedRequest, **kwargs) -> requests.Response:
-        # Requests calls send on every hop, including the initial request.
-        if self.should_strip_auth(self.protected_url, request.url):
-            request.headers.pop("X-API-KEY", None)
-        else:
-            request.headers["X-API-KEY"] = self.api_key
-        return super().send(request, **kwargs)
+_DownloadApiKeySession = ApiKeySession
 
 
 def format_download_connection_error(error: requests.exceptions.ConnectionError | requests.exceptions.Timeout) -> str:
@@ -925,9 +912,10 @@ def _get_sparql_query_of_collection(uri: str, databus_key: str | None = None) ->
     """
     headers = {"Accept": "text/sparql"}
     if databus_key is not None:
-        headers["X-API-KEY"] = databus_key
-
-    response = requests.get(uri, headers=headers, timeout=30)
+        with ApiKeySession(uri, databus_key) as session:
+            response = session.get(uri, headers=headers, timeout=30)
+    else:
+        response = requests.get(uri, headers=headers, timeout=30)
     response.raise_for_status()
     return response.text
 
