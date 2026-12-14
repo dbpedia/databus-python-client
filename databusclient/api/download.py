@@ -1,12 +1,13 @@
-import json
-import os
 import bz2
 import gzip
+import json
 import lzma
-from typing import List, Optional, Tuple
+import os
 import re
 import shutil
+import stat
 import tempfile
+from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -229,10 +230,19 @@ def _convert_compression_format(
     os.makedirs(target_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(
         dir=target_dir,
-        prefix=f".{os.path.basename(target_file)}.",
+        prefix=".databus_tmp_",
         suffix=".tmp",
     )
     os.close(fd)
+
+    def _promote_temp_file() -> None:
+        if os.path.exists(target_file):
+            os.chmod(tmp_path, stat.S_IMODE(os.stat(target_file).st_mode))
+        else:
+            current_umask = os.umask(0)
+            os.umask(current_umask)
+            os.chmod(tmp_path, 0o666 & ~current_umask)
+        os.replace(tmp_path, target_file)
 
     if target_lower == "none":
         print(f"Decompressing {os.path.basename(source_file)} -> {os.path.basename(target_file)}")
@@ -240,7 +250,7 @@ def _convert_compression_format(
             with source_module.open(source_file, "rb") as sf:
                 with open(tmp_path, "wb") as tf:
                     shutil.copyfileobj(sf, tf)
-            os.replace(tmp_path, target_file)
+            _promote_temp_file()
             os.remove(source_file)
             print(f"Decompression complete: {os.path.basename(target_file)}")
         except Exception as e:
@@ -266,7 +276,7 @@ def _convert_compression_format(
                         break
                     tf.write(chunk)
 
-        os.replace(tmp_path, target_file)
+        _promote_temp_file()
         # Remove the original file after successful conversion
         os.remove(source_file)
         print(f"Conversion complete: {os.path.basename(target_file)}")
