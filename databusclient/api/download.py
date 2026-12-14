@@ -217,27 +217,37 @@ def _convert_compression_format(
         )
 
     source_module = COMPRESSION_MODULES[source_format]
+    target_lower = target_format.lower()
 
-    # Decompression-only path: target_format == 'none'
-    if target_format.lower() == "none":
-        print(f"Decompressing {os.path.basename(source_file)} -> {os.path.basename(target_file)}")
-        try:
-            with source_module.open(source_file, "rb") as sf:
-                with open(target_file, "wb") as tf:
-                    shutil.copyfileobj(sf, tf)
-            os.remove(source_file)
-            print(f"Decompression complete: {os.path.basename(target_file)}")
-        except Exception as e:
-            if os.path.exists(target_file):
-                os.remove(target_file)
-            raise RuntimeError(f"Decompression failed: {e}")
-        return
-
-    if target_format not in COMPRESSION_MODULES:
+    if target_lower != "none" and target_format not in COMPRESSION_MODULES:
         raise ValueError(
             f"Unsupported target compression format: {target_format}. "
             f"Supported formats: {list(COMPRESSION_MODULES.keys())}"
         )
+
+    target_dir = os.path.dirname(os.path.abspath(target_file)) or "."
+    os.makedirs(target_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=target_dir,
+        prefix=f".{os.path.basename(target_file)}.",
+        suffix=".tmp",
+    )
+    os.close(fd)
+
+    if target_lower == "none":
+        print(f"Decompressing {os.path.basename(source_file)} -> {os.path.basename(target_file)}")
+        try:
+            with source_module.open(source_file, "rb") as sf:
+                with open(tmp_path, "wb") as tf:
+                    shutil.copyfileobj(sf, tf)
+            os.replace(tmp_path, target_file)
+            os.remove(source_file)
+            print(f"Decompression complete: {os.path.basename(target_file)}")
+        except Exception as e:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise RuntimeError(f"Decompression failed: {e}") from e
+        return
 
     target_module = COMPRESSION_MODULES[target_format]
 
@@ -249,21 +259,22 @@ def _convert_compression_format(
 
     try:
         with source_module.open(source_file, "rb") as sf:
-            with target_module.open(target_file, "wb") as tf:
+            with target_module.open(tmp_path, "wb") as tf:
                 while True:
                     chunk = sf.read(chunk_size)
                     if not chunk:
                         break
                     tf.write(chunk)
 
+        os.replace(tmp_path, target_file)
         # Remove the original file after successful conversion
         os.remove(source_file)
         print(f"Conversion complete: {os.path.basename(target_file)}")
     except Exception as e:
-        # If conversion fails, ensure the partial target file is removed
-        if os.path.exists(target_file):
-            os.remove(target_file)
-        raise RuntimeError(f"Compression conversion failed: {e}")
+        # If conversion fails, ensure only the temporary partial file is removed
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise RuntimeError(f"Compression conversion failed: {e}") from e
 
 
 def get_expected_checksum(databusURI: str, databus_key: str) -> str | None:
