@@ -444,6 +444,17 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
     return checksums
 
 
+def _filename_from_url(url: str) -> str:
+    """Extract a non-empty local filename from a file download URL."""
+    parsed = urlparse(url)
+    if parsed.scheme and not parsed.path.strip("/"):
+        raise ValueError(f"Cannot determine filename from URL: {url}")
+    filename = url.rstrip("/").split("/")[-1]
+    if not filename:
+        raise ValueError(f"Cannot determine filename from URL: {url}")
+    return filename
+
+
 def _download_file(
     url,
     localDir,
@@ -488,7 +499,7 @@ def _download_file(
     if not local_dir_was_given:
         print(f"local directory not given, using {os.path.relpath(localDir)}")
 
-    file = url.split("/")[-1]
+    file = _filename_from_url(url)
     filename = os.path.join(localDir, file)
     print(f"Download file: {url}")
     dirpath = os.path.dirname(filename)

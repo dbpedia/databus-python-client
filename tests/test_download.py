@@ -249,3 +249,64 @@ def test_converted_output_gets_graph_sidecar_at_final_path(monkeypatch, tmp_path
     assert not (tmp_path / "data.ttl.bz2").exists()
     assert not (tmp_path / "data.ttl.bz2.graph").exists()
     assert (tmp_path / "data.ttl.graph").read_text(encoding="utf-8") == url
+
+
+@pytest.mark.parametrize(
+    "url,expected_rel",
+    [
+        (
+            "https://databus.dbpedia.org/acc/grp/art/2024.01.01/file.ttl/",
+            ("acc", "grp", "art", "2024.01.01", "file.ttl"),
+        ),
+        (
+            "https://example.org/files/data.ttl///",
+            ("data.ttl",),
+        ),
+    ],
+)
+def test_download_file_handles_trailing_slash_in_url(
+    monkeypatch, tmp_path, url, expected_rel
+):
+    import databusclient.api.download as dl
+
+    _mock_download(monkeypatch, {url: b"<s> <p> <o> .\n"})
+
+    dl._download_file(url, localDir=str(tmp_path))
+
+    expected_path = tmp_path.joinpath(*expected_rel)
+    assert expected_path.is_file()
+    assert expected_path.read_bytes() == b"<s> <p> <o> .\n"
+
+
+def test_download_file_rejects_url_without_filename_before_get(monkeypatch, tmp_path):
+    import databusclient.api.download as dl
+
+    called = False
+
+    def fail_if_called(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("requests.get should not be called")
+
+    monkeypatch.setattr("requests.get", fail_if_called)
+
+    with pytest.raises(ValueError, match="Cannot determine filename"):
+        dl._download_file("https://example.org/", localDir=str(tmp_path))
+
+    assert not called
+
+
+def test_cli_download_handles_trailing_slash_in_databus_file_uri(
+    monkeypatch, tmp_path
+):
+    url = "https://databus.dbpedia.org/acc/grp/art/2024.01.01/file.ttl/"
+    _mock_download(monkeypatch, {url: b"<s> <p> <o> .\n"})
+
+    result = CliRunner().invoke(
+        app, ["download", url, "--localdir", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    out_file = tmp_path / "acc" / "grp" / "art" / "2024.01.01" / "file.ttl"
+    assert out_file.is_file()
+    assert out_file.read_bytes() == b"<s> <p> <o> .\n"
