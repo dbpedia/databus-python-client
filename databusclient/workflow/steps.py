@@ -162,7 +162,10 @@ class DeployStep:
         # cli.py's own `deploy` command does after a successful deploy.
         if context.manifest_context is not None:
             for url in output_files:
-                context.manifest_context.record_file(url=url, status="success")
+                # Classic-mode entries may be "url|key=value|..."; record the bare URL.
+                context.manifest_context.record_file(
+                    url=str(url).split("|")[0], status="success"
+                )
 
     def _run_classic_mode(self, resolved: Dict[str, Any], name: str) -> list:
         files = resolved.get("files")
