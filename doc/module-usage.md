@@ -46,9 +46,9 @@ from databusclient import create_dataset
 # minimal way
 dataset = create_dataset(
   version_id="https://dev.databus.dbpedia.org/denis/group1/artifact1/2022-05-18",
-  title="Client Testing",
-  abstract="Testing the client....",
-  description="Testing the client....",
+  artifact_version_title="Client Testing",
+  artifact_version_abstract="Testing the client....",
+  artifact_version_description="Testing the client....",
   license_url="http://dalicc.net/licenselibrary/AdaptivePublicLicense10",
   distributions=distributions,
 )
@@ -56,9 +56,9 @@ dataset = create_dataset(
 # with group metadata
 dataset = create_dataset(
   version_id="https://dev.databus.dbpedia.org/denis/group1/artifact1/2022-05-18",
-  title="Client Testing",
-  abstract="Testing the client....",
-  description="Testing the client....",
+  artifact_version_title="Client Testing",
+  artifact_version_abstract="Testing the client....",
+  artifact_version_description="Testing the client....",
   license_url="http://dalicc.net/licenselibrary/AdaptivePublicLicense10",
   distributions=distributions,
   group_title="Title of group1",
