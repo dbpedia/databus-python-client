@@ -601,3 +601,34 @@ def test_deploy_step_does_nothing_when_no_manifest_context(monkeypatch):
         ctx,
     )
     # No assertion needed beyond "did not raise"
+
+
+def test_deploy_step_manifest_records_bare_url_for_cv_distribution(monkeypatch):
+    """A 'url|key=value' distribution must be recorded as the bare URL,
+    as the plain `deploy` CLI command does."""
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.create_dataset",
+        lambda **kwargs: {"@graph": [{"@id": "fake"}]},
+    )
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.api_deploy_call", lambda dataid, api_key: None
+    )
+
+    manifest_ctx = ManifestContext(command="workflow")
+    ctx = StepContext(manifest_context=manifest_ctx)
+    DeployStep().run(
+        {
+            "name": "publish",
+            "command": "deploy",
+            "version_id": "https://databus.dbpedia.org/a/b/c/1.0",
+            "title": "T",
+            "abstract": "A",
+            "description": "D",
+            "license": "https://license.example.org",
+            "api_key": "key123",
+            "files": ["https://example.org/data.ttl|lang=en"],
+        },
+        ctx,
+    )
+
+    assert [f["url"] for f in manifest_ctx.files] == ["https://example.org/data.ttl"]
