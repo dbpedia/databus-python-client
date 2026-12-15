@@ -9,6 +9,8 @@ from databusclient.api.deploy import (
     create_distribution,
     get_file_info,
     _get_content_variants,
+    _get_extensions,
+    _get_filetype_definition,
     BadArgumentException,
 )
 
@@ -128,3 +130,45 @@ def test_empty_cvs():
     }
 
     assert dataset == correct_dataset
+
+
+@pytest.mark.parametrize(
+    ("distribution_str", "expected"),
+    [
+        ("https://example.com/data.v1.0.ttl", (".ttl", "ttl", "none")),
+        ("https://example.com/release.2026.01.nt", (".nt", "nt", "none")),
+        ("https://example.com/data.v1.0.ttl.gz", (".ttl.gz", "ttl", "gz")),
+        ("https://example.com/archive.tar.gz", (".tar.gz", "tar", "gz")),
+        ("https://example.com/DATA.TTL.GZ", (".ttl.gz", "ttl", "gz")),
+        ("https://example.com/data.ttl?token=secret&dl=1", (".ttl", "ttl", "none")),
+        ("https://example.com/data.ttl.gz?dl=1#section", (".ttl.gz", "ttl", "gz")),
+        ("https://example.com/data", ("", "file", "none")),
+        ("https://example.com/data/", ("", "file", "none")),
+        ("https://example.com/data.", ("", "file", "none")),
+        ("https://example.com/.gitignore", ("", "file", "none")),
+        ("https://example.com/.gitignore.gz", (".gz", "file", "gz")),
+        ("https://example.com/file.gz", (".gz", "file", "gz")),
+        ("https://example.com/data|lang=en|ttl|none", (".ttl", "ttl", "none")),
+        ("https://example.com/data|lang=en|ttl|None", (".ttl", "ttl", "none")),
+        ("https://example.com/data.ttl.gz|lang=en||bz2", (".ttl.bz2", "ttl", "bz2")),
+    ],
+)
+def test_get_extensions_parsing(distribution_str, expected):
+    assert _get_extensions(distribution_str) == expected
+
+
+@pytest.mark.parametrize("cvs", [{}, {"lang": "en"}])
+@pytest.mark.parametrize("file_format", [None, "ttl"])
+@pytest.mark.parametrize("compression", [None, "gz"])
+@pytest.mark.parametrize("sha", [None, ("a" * 64, 1234)])
+def test_create_distribution_roundtrip(cvs, file_format, compression, sha):
+    dist = create_distribution(
+        url="https://example.com/data.v1.0.ttl?dl=1",
+        cvs=cvs,
+        file_format=file_format,
+        compression=compression,
+        sha256_length_tuple=sha,
+    )
+    assert _get_filetype_definition(dist) == (file_format, compression)
+    expected_ext = f".ttl.{compression}" if compression else ".ttl"
+    assert _get_extensions(dist) == (expected_ext, "ttl", compression or "none")
