@@ -10,6 +10,8 @@ import json
 from enum import Enum
 from typing import Dict, List, Optional, Tuple, Union
 
+from urllib.parse import urlparse
+
 import requests
 
 _debug = False
@@ -61,93 +63,74 @@ def _get_content_variants(distribution_str: str) -> Optional[Dict[str, str]]:
     return cvs
 
 
+_KNOWN_COMPRESSION_EXTENSIONS = frozenset(
+    {"gz", "gzip", "bz2", "bzip2", "xz", "zst", "zstd", "zip", "lz4", "br", "7z", "lzma"}
+)
+
+
 def _get_filetype_definition(
     distribution_str: str,
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Extract an explicit file format and compression from a distribution string.
-
-    Returns (file_extension, compression) where each may be ``None`` if the
-    format should be inferred from the URL path.
-    """
-
+    """Extract an explicit file format and compression from a distribution string."""
     file_ext = None
     compression = None
-
-    # take everything except URL
     metadata_list = distribution_str.split("|")[1:]
 
     if len(metadata_list) == 4:
-        # every parameter is set
-        file_ext = metadata_list[-3]
-        compression = metadata_list[-2]
+        file_ext, compression = metadata_list[-3], metadata_list[-2]
     elif len(metadata_list) == 3:
-        # when last item is shasum:length -> only file_ext set
         if ":" in metadata_list[-1]:
             file_ext = metadata_list[-2]
         else:
-            # compression and format are set
-            file_ext = metadata_list[-2]
-            compression = metadata_list[-1]
-    elif len(metadata_list) == 2:
-        # if last argument is shasum:length -> both none
-        if ":" in metadata_list[-1]:
-            pass
-        else:
-            # only format -> compression is None
-            file_ext = metadata_list[-1]
-            compression = None
-    elif len(metadata_list) == 1:
-        # let them be None to be later inferred from URL path
-        pass
-    else:
-        # in this case only URI is given, let all be later inferred
-        pass
+            file_ext, compression = metadata_list[-2], metadata_list[-1]
+    elif len(metadata_list) == 2 and ":" not in metadata_list[-1]:
+        file_ext = metadata_list[-1]
 
-    return file_ext, compression
+    return (file_ext or None), (compression or None)
+
+
+def _infer_from_url(url: str) -> Tuple[Optional[str], Optional[str]]:
+    """Infer lowercase (format_extension, compression) from a URL path."""
+    name = urlparse(url).path.rsplit("/", 1)[-1]
+    stem, _, ext = name.rpartition(".")
+    if not stem or not ext:
+        return None, None
+    ext = ext.lower()
+    if ext in _KNOWN_COMPRESSION_EXTENSIONS:
+        inner_stem, _, inner_ext = stem.rpartition(".")
+        if inner_stem and inner_ext:
+            return inner_ext.lower(), ext
+        return None, ext
+    return ext, None
 
 
 def _get_extensions(distribution_str: str) -> Tuple[str, str, str]:
-    """Return tuple `(extension_part, format_extension, compression)`.
+    """Return tuple `(extension_part, format_extension, compression)`."""
+    explicit_format, explicit_compression = _get_filetype_definition(distribution_str)
 
-    ``extension_part`` is the textual extension appended to generated
-    filenames (e.g. ".ttl.gz").
-    """
-
-    extension_part = ""
-    format_extension, compression = _get_filetype_definition(distribution_str)
-
-    if format_extension is not None:
-        # build the format extension (only append compression if not none)
-        extension_part = f".{format_extension}"
-        if compression is not None:
+    if explicit_format is not None:
+        compression = (
+            "none"
+            if explicit_compression is None or explicit_compression.lower() == "none"
+            else explicit_compression
+        )
+        extension_part = f".{explicit_format}"
+        if compression != "none":
             extension_part += f".{compression}"
-        else:
-            compression = "none"
-        return extension_part, format_extension, compression
+        return extension_part, explicit_format, compression
 
-    # here we go if format not explicitly set: infer it from the path
+    url = distribution_str.split("|")[0]
+    inferred_format, inferred_compression = _infer_from_url(url)
 
-    # first set default values
-    format_extension = "file"
-    compression = "none"
+    format_extension = inferred_format or "file"
+    if explicit_compression is not None:
+        compression = "none" if explicit_compression.lower() == "none" else explicit_compression
+    else:
+        compression = inferred_compression or "none"
 
-    # get the last segment of the URL
-    last_segment = str(distribution_str).split("|")[0].split("/")[-1]
-
-    # cut of fragments and split by dots
-    dot_splits = last_segment.split("#")[0].rsplit(".", 2)
-
-    if len(dot_splits) > 1:
-        # if only format is given (no compression)
-        format_extension = dot_splits[-1]
-        extension_part = f".{format_extension}"
-
-    if len(dot_splits) > 2:
-        # if format and compression is in the filename
-        compression = dot_splits[-1]
-        format_extension = dot_splits[-2]
-        extension_part = f".{format_extension}.{compression}"
-
+    extension_part = f".{inferred_format}" if inferred_format else ""
+    if compression != "none":
+        extension_part += f".{compression}"
     return extension_part, format_extension, compression
 
 
@@ -233,13 +216,12 @@ def create_distribution(
 
     meta_string = "_".join([f"{key}={value}" for key, value in cvs.items()])
 
-    # check whether to add the custom file format
     if file_format is not None:
         meta_string += f"|{file_format}"
-
-    # check whether to add the custom compression string
-    if compression is not None:
-        meta_string += f"|{compression}"
+        if compression is not None:
+            meta_string += f"|{compression}"
+    elif compression is not None:
+        meta_string += f"||{compression}"
 
     # add shasum and length if present
     if sha256_length_tuple is not None:
