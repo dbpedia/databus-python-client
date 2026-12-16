@@ -9,10 +9,11 @@ import databusclient.api.download as dl
 from databusclient.api.download import VAULT_REQUIRED_HOSTS, DownloadAuthError
 
 
-def make_response(status=200, headers=None, content=b""):
+def make_response(status=200, headers=None, content=b"", url=None):
     headers = headers or {}
     mock = Mock()
     mock.status_code = status
+    mock.url = url
     mock.headers = headers
     mock.content = content
 
@@ -36,9 +37,9 @@ def test_vault_host_no_token_raises():
     vault_host = next(iter(VAULT_REQUIRED_HOSTS))
     url = f"https://{vault_host}/some/protected/file.ttl"
 
-    resp_head = make_response(status=401, headers={})
+    resp_get = make_response(status=401, url=url)
 
-    with patch("requests.head", return_value=resp_head):
+    with patch("requests.get", return_value=resp_get):
         with pytest.raises(DownloadAuthError) as exc:
             dl._download_file(url, localDir=".", vault_token_file=None)
 
@@ -48,14 +49,9 @@ def test_vault_host_no_token_raises():
 def test_non_vault_host_no_token_allows_download(tmp_path):
     url = "https://example.com/public/file.txt"
 
-    resp_head = make_response(status=200, headers={})
     resp_get = make_response(status=200, headers={"content-length": "0"}, content=b"")
 
-    with (
-        patch("requests.head", return_value=resp_head),
-        patch("requests.get", return_value=resp_get),
-    ):
-        # should not raise
+    with patch("requests.get", return_value=resp_get):
         dl._download_file(url, localDir=str(tmp_path), vault_token_file=None)
 
     assert (tmp_path / "file.txt").exists()
@@ -64,15 +60,11 @@ def test_non_vault_host_no_token_allows_download(tmp_path):
 def test_download_file_uses_databus_layout_under_localdir(tmp_path):
     url = "https://databus.dbpedia.org/dbpedia/mappings/mappingbased-literals/2022.12.01/mappingbased-literals_lang=az.ttl.bz2"
 
-    resp_head = make_response(status=200, headers={})
     resp_get = make_response(
         status=200, headers={"content-length": "4"}, content=b"data"
     )
 
-    with (
-        patch("requests.head", return_value=resp_head),
-        patch("requests.get", return_value=resp_get),
-    ):
+    with patch("requests.get", return_value=resp_get):
         dl._download_file(url, localDir=str(tmp_path), vault_token_file=None)
 
     expected = (
@@ -93,15 +85,11 @@ def test_download_file_uses_databus_layout_under_cwd_when_localdir_missing(
     url = "https://databus.dbpedia.org/dbpedia/mappings/mappingbased-literals/2022.12.01/mappingbased-literals_lang=az.ttl.bz2"
 
     monkeypatch.chdir(tmp_path)
-    resp_head = make_response(status=200, headers={})
     resp_get = make_response(
         status=200, headers={"content-length": "4"}, content=b"data"
     )
 
-    with (
-        patch("requests.head", return_value=resp_head),
-        patch("requests.get", return_value=resp_get),
-    ):
+    with patch("requests.get", return_value=resp_get):
         dl._download_file(url, localDir=None, vault_token_file=None)
 
     expected = (
@@ -119,10 +107,8 @@ def test_401_after_token_exchange_reports_invalid_token(monkeypatch):
     vault_host = next(iter(VAULT_REQUIRED_HOSTS))
     url = f"https://{vault_host}/protected/file.ttl"
 
-    # initial head and get -> 401 with Bearer
-    resp_head = make_response(status=200, headers={})
     resp_401 = make_response(
-        status=401, headers={"WWW-Authenticate": 'Bearer realm="auth"'}
+        status=401, headers={"WWW-Authenticate": 'Bearer realm="auth"'}, url=url
     )
 
     # after retry with token -> still 401
@@ -138,7 +124,6 @@ def test_401_after_token_exchange_reports_invalid_token(monkeypatch):
     post_resp_2.json.return_value = {"access_token": "VAULT"}
 
     with (
-        patch("requests.head", return_value=resp_head),
         patch("requests.get", side_effect=get_side_effects),
         patch("requests.post", side_effect=[post_resp_1, post_resp_2]),
     ):
@@ -155,14 +140,9 @@ def test_403_reports_insufficient_permissions():
     vault_host = next(iter(VAULT_REQUIRED_HOSTS))
     url = f"https://{vault_host}/protected/file.ttl"
 
-    resp_head = make_response(status=200, headers={})
     resp_403 = make_response(status=403, headers={})
 
-    with (
-        patch("requests.head", return_value=resp_head),
-        patch("requests.get", return_value=resp_403),
-    ):
-        # provide a token path so early check does not block
+    with patch("requests.get", return_value=resp_403):
         with pytest.raises(DownloadAuthError) as exc:
             dl._download_file(url, localDir=".", vault_token_file="/some/token/file")
 

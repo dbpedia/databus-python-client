@@ -52,12 +52,9 @@ def test_replay_download_calls_api_download(tmp_path, monkeypatch):
 def test_replay_download_with_graph_mode_recreates_sidecar(tmp_path, monkeypatch):
     url = "https://example.org/acct/group/art/2024.01.01/data.ttl"
 
-    class FakeHeadResp:
-        status_code = 200
-        headers = {}
-
     class FakeGetResp:
         status_code = 200
+        url = None
         headers = {"content-length": "4"}
 
         def iter_content(self, block_size):
@@ -66,7 +63,6 @@ def test_replay_download_with_graph_mode_recreates_sidecar(tmp_path, monkeypatch
         def raise_for_status(self):
             return None
 
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeHeadResp())
     monkeypatch.setattr("requests.get", lambda *a, **k: FakeGetResp())
 
     manifest = {

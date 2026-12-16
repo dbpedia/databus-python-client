@@ -16,8 +16,8 @@ CUSTOM_AGENT = "ExampleDownloadBot/1.0 (mailto:operator@example.org)"
 FILE_URL = "https://example.org/account/group/artifact/2026/file.nt"
 
 
-def response(status=200, headers=None):
-    result = Mock(status_code=status, headers=headers or {})
+def response(status=200, headers=None, url=None):
+    result = Mock(status_code=status, headers=headers or {}, url=url)
     result.iter_content.return_value = iter([b"data"])
     return result
 
@@ -25,27 +25,28 @@ def response(status=200, headers=None):
 @pytest.mark.parametrize("agent", [None, CUSTOM_AGENT])
 @pytest.mark.parametrize("auth", ["public", "api_key", "vault"])
 def test_cli_download_headers_with_redirect_and_auth(tmp_path, monkeypatch, agent, auth):
-    target = (
-        f"https://{next(iter(dl.VAULT_REQUIRED_HOSTS))}/file.nt"
-        if auth == "vault" else "https://example.org/file.nt"
-    )
-    heads = [response(302, {"Location": target}), response(401 if auth == "api_key" else 200)]
+    gets = [response()]
     if auth == "api_key":
-        heads.append(response())
-    gets = [response(401, {"WWW-Authenticate": "Bearer"}), response()] if auth == "vault" else [response()]
+        challenge_url = "https://example.org/file.nt"
+        gets.insert(0, response(401, url=challenge_url))
+    elif auth == "vault":
+        challenge_url = f"https://{next(iter(dl.VAULT_REQUIRED_HOSTS))}/file.nt"
+        gets.insert(0, response(401, {"WWW-Authenticate": "Bearer"}, url=challenge_url))
     calls = []
 
-    def head(url, **kwargs):
-        calls.append(("HEAD", url, dict(kwargs["headers"])))
-        return heads.pop(0)
-
     def get(url, **kwargs):
-        calls.append(("GET", url, dict(kwargs["headers"])))
+        calls.append((url, dict(kwargs["headers"])))
         return gets.pop(0)
 
-    monkeypatch.setattr(dl.requests, "head", head)
     monkeypatch.setattr(dl.requests, "get", get)
-    monkeypatch.setattr(dl, "__get_vault_access__", lambda *args: "access-token")
+    if auth == "api_key":
+        monkeypatch.setattr(
+            dl.requests.Session,
+            "send",
+            lambda self, request, **kwargs: get(request.url, headers=request.headers),
+        )
+    exchange_token = Mock(return_value="access-token")
+    monkeypatch.setattr(dl, "__get_vault_access__", exchange_token)
     args = ["download", FILE_URL, "--localdir", str(tmp_path)]
     if agent is not None:
         args += ["--user-agent", agent]
@@ -59,14 +60,17 @@ def test_cli_download_headers_with_redirect_and_auth(tmp_path, monkeypatch, agen
         f"databus-python-client/{__version__} "
         "(https://github.com/dbpedia/databus-python-client)"
     )
-    assert all(headers["User-Agent"] == expected for _, _, headers in calls)
-    assert calls[1][1] == target
-    assert not heads and not gets
-    assert calls[-1][2]["Accept-Encoding"] == "identity"
+    assert all(headers["User-Agent"] == expected for _, headers in calls)
+    assert [url for url, _ in calls] == (
+        [FILE_URL] if auth == "public" else [FILE_URL, challenge_url]
+    )
+    assert not gets
+    assert calls[-1][1]["Accept-Encoding"] == "identity"
     if auth == "api_key":
-        assert calls[-1][2]["X-API-KEY"] == "api-key"
+        assert calls[-1][1]["X-API-KEY"] == "api-key"
     if auth == "vault":
-        assert calls[-1][2]["Authorization"] == "Bearer access-token"
+        assert exchange_token.call_args.args[0] == challenge_url
+        assert calls[-1][1]["Authorization"] == "Bearer access-token"
     assert next(tmp_path.rglob("file.nt")).read_bytes() == b"data"
 
 
@@ -84,12 +88,9 @@ def test_api_routes_override_to_file_requests(monkeypatch, tmp_path, target):
     monkeypatch.setattr(dl, "_get_file_download_urls_from_artifact_jsonld", lambda *a: [FILE_URL])
     monkeypatch.setattr(dl, "_get_sparql_query_of_collection", lambda *a, **k: "query")
     monkeypatch.setattr(dl, "_get_file_download_urls_from_sparql_query", lambda *a, **k: [FILE_URL])
-    head = Mock(return_value=response())
     get = Mock(return_value=response())
-    monkeypatch.setattr(dl.requests, "head", head)
     monkeypatch.setattr(dl.requests, "get", get)
     dl.download(str(tmp_path), "https://example.org/sparql", [target], user_agent=CUSTOM_AGENT)
-    assert head.call_args.kwargs["headers"]["User-Agent"] == CUSTOM_AGENT
     assert get.call_args.kwargs["headers"]["User-Agent"] == CUSTOM_AGENT
 
 
