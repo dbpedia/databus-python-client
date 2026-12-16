@@ -54,6 +54,47 @@ def test_with_query():
     api_download("tmp", DEFAULT_ENDPOINT, [TEST_QUERY])
 
 
+@pytest.mark.parametrize(
+    "resource,filename",
+    [
+        ("file.ttl?download=true", "file.ttl"),
+        ("file.ttl?format=text/turtle#details", "file.ttl"),
+        ("file.ttl/?download=true", "file.ttl"),
+        ("file.ttl;v=1?download=true", "file.ttl;v=1"),
+    ],
+)
+def test_cli_download_uses_url_path_for_local_filename(
+    monkeypatch, tmp_path, resource, filename
+):
+    url = f"https://example.org/account/group/artifact/2026/{resource}"
+    data = b"<s> <p> <o> .\n"
+    _mock_download(monkeypatch, {url: data})
+
+    result = CliRunner().invoke(app, ["download", url, "--localdir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output or repr(result.exception)
+    destination = tmp_path / "account" / "group" / "artifact" / "2026" / filename
+    assert destination.read_bytes() == data
+
+
+def test_download_batch_rejects_colliding_destinations_before_request(
+    monkeypatch, tmp_path
+):
+    import databusclient.api.download as dl
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("A colliding batch must fail before requesting any files")
+
+    monkeypatch.setattr("requests.head", unexpected_request)
+    urls = [
+        "https://example.org/file.ttl?format=ttl",
+        "https://example.org/file.ttl?format=nt",
+    ]
+    with pytest.raises(ValueError, match="same local file"):
+        dl._download_files(urls, str(tmp_path))
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.skip(
     reason="Live collection download is long-running and flakes on network timeouts"
 )

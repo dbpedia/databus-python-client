@@ -36,6 +36,21 @@ def test_split_short_url_fills_none():
     )
 
 
+def test_split_databus_version_ignores_query_and_fragment():
+    result = get_databus_id_parts_from_file_url(
+        "https://databus.dbpedia.org/account/group/artifact/2026"
+        "?format=text/turtle#details"
+    )
+    assert result == (
+        "databus.dbpedia.org",
+        "account",
+        "group",
+        "artifact",
+        "2026",
+        None,
+    )
+
+
 def test_split_http_same_as_https():
     result = get_databus_id_parts_from_file_url(
         "http://databus.dbpedia.org/dbpedia/mappings/geo-coordinates/2022.12.01/file.ttl"
