@@ -7,7 +7,7 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
@@ -62,6 +62,14 @@ def _get_download_directory(url: str, localDir: str | None) -> str:
         return os.path.join(base_dir, account, group, artifact, version)
 
     return base_dir
+
+
+def _get_download_filename(url: str) -> str:
+    """Return the final nonempty segment of the original URL path."""
+    name = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    if not name:
+        raise ValueError("Download URL does not contain a filename.")
+    return name
 
 
 def _validate_graph_mode(graph_mode: str | None) -> None:
@@ -471,7 +479,7 @@ def _download_file(
     if not local_dir_was_given:
         print(f"local directory not given, using {os.path.relpath(localDir)}")
 
-    file = urlparse(url).path.rsplit("/", 1)[-1]
+    file = _get_download_filename(url)
     filename = os.path.join(localDir, file)
     print(f"Download file: {url}")
     dirpath = os.path.dirname(filename)
@@ -912,6 +920,16 @@ def _download_files(
                     the versioned databus-python-client default.
         checksums: Dictionary mapping URLs to their expected checksums.
     """
+    destinations = {}
+    for url in urls:
+        target_dir = _get_download_directory(url, localDir)
+        filename = _get_download_filename(url)
+        destination = os.path.normcase(os.path.abspath(os.path.join(target_dir, filename)))
+        if destinations.setdefault(destination, url) != url:
+            raise ValueError(
+                f"Multiple download URLs map to the same local file: {destination}"
+            )
+
     for url in urls:
         expected = None
         if checksums and isinstance(checksums, dict):
