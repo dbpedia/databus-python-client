@@ -26,6 +26,12 @@ databusclient download $DOWNLOADTARGET
   - If the dataset/files to be downloaded require vault authentication, you need to provide a vault token with `--vault-token /path/to/vault-token.dat`. See [Registration (Access Token)](#registration-access-token) for details on how to get a vault token.
   
   Note: Vault tokens are only required for certain protected Databus hosts (for example: `data.dbpedia.io`, `data.dev.dbpedia.link`). The client now detects those hosts and will fail early with a clear message if a token is required but not provided. Do not pass `--vault-token` for public downloads.
+- `--authurl`
+  - Keycloak token endpoint used for protected downloads. The client sends the refresh token from the `--vault-token` file to this endpoint to get an access token, then exchanges that for a Vault token scoped to the download host. Default: `https://auth.dbpedia.org/realms/dbpedia/protocol/openid-connect/token`. You only need to change it if your Databus uses a different Keycloak realm.
+- `--clientid`
+  - Keycloak client ID used for that token exchange. Default: `vault-token-exchange`. Like `--authurl`, only change it for a Databus with its own Keycloak setup.
+
+  Note: if the `REFRESH_TOKEN` environment variable is set to a non-empty value, that value is used as the refresh token instead of the contents of the `--vault-token` file.
 - `--databus-key`
   - If the databus is protected and needs API key authentication, you can provide the API key with `--databus-key YOUR_API_KEY`.
 - `--all-versions`
@@ -231,7 +237,7 @@ databusclient deploy \
   --version-id https://databus.dbpedia.org/user1/group1/artifact1/1.0 \
   --title "Test Dataset" \
   --abstract "Short abstract of dataset" \
-  --description "This dataset was uploaded for testing the Nextcloud â†’ Databus pipeline." \
+  --description "This dataset was uploaded for testing the Nextcloud → Databus pipeline." \
   --license https://dalicc.net/licenselibrary/Apache-2.0 \
   --apikey "API-KEY" \
   ./localfile1.ttl \
