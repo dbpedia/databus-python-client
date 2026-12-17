@@ -81,6 +81,7 @@ def _build_download_kwargs(
         "base_uri": replay_params.get("base_uri"),
         "graph_mode": replay_params.get("graph_mode"),
         "user_agent": replay_params.get("user_agent"),
+        "no_count": bool(replay_params.get("no_count", False)),
         "validate_checksum": bool(replay_params.get("validate_checksum", False)),
         "manifest_context": None,
     }

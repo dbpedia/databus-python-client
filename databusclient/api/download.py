@@ -7,7 +7,7 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
@@ -460,6 +460,7 @@ def _download_file(
     expected_checksum: str | None = None,
     manifest_context=None,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download a file from the internet with a progress bar using tqdm.
 
@@ -501,7 +502,25 @@ def _download_file(
         "User-Agent": DEFAULT_USER_AGENT if user_agent is None else user_agent,
         "Accept-Encoding": "identity",  # Keep Content-Length consistent with the body.
     }
-    response = requests.get(source_url, headers=headers, stream=True, timeout=30)
+    if no_count:
+        # Never fall back to a counted GET if the redirect cannot be resolved.
+        head = requests.head(source_url, headers=headers, allow_redirects=False, timeout=30)
+        try:
+            location = head.headers.get("Location")
+            if head.status_code not in (301, 302, 303, 307, 308) or not location:
+                raise ValueError("Cannot resolve download redirect without counting; HEAD did not return a redirect.")
+            destination = urljoin(source_url, location)
+            origin = urlparse(source_url)
+            target = urlparse(destination)
+            if (target.scheme not in ("http", "https") or not target.hostname
+                    or target.username or target.password
+                    or (target.hostname, target.port) == (origin.hostname, origin.port)):
+                raise ValueError("Cannot resolve download redirect to a separate file server without counting.")
+        finally:
+            head.close()
+        response = requests.get(destination, headers=headers, stream=True, timeout=30)
+    else:
+        response = requests.get(source_url, headers=headers, stream=True, timeout=30)
 
     # --- 2. Retry at the server that returned 401 ---
     # A storage challenge has already gone through Databus, so retry there directly.
@@ -870,6 +889,7 @@ def _download_files(
     validate_checksum: bool = False,
     checksums: dict | None = None,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download multiple files from the databus.
 
@@ -910,6 +930,7 @@ def _download_files(
             expected_checksum=expected,
             manifest_context=manifest_context,
             user_agent=user_agent,
+            no_count=no_count,
         )
 
 
@@ -1062,6 +1083,7 @@ def _download_collection(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download all files in a databus collection.
 
@@ -1108,6 +1130,7 @@ def _download_collection(
         validate_checksum=validate_checksum,
         checksums=checksums if checksums else None,
         user_agent=user_agent,
+        no_count=no_count,
     )
 
 
@@ -1126,6 +1149,7 @@ def _download_version(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download all files in a databus artifact version.
 
@@ -1170,6 +1194,7 @@ def _download_version(
         validate_checksum=validate_checksum,
         checksums=checksums,
         user_agent=user_agent,
+        no_count=no_count,
     )
 
 
@@ -1189,6 +1214,7 @@ def _download_artifact(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download files in a databus artifact.
 
@@ -1240,6 +1266,7 @@ def _download_artifact(
             validate_checksum=validate_checksum,
             checksums=checksums,
             user_agent=user_agent,
+            no_count=no_count,
         )
 
 
@@ -1320,6 +1347,7 @@ def _download_group(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download files in a databus group.
 
@@ -1360,6 +1388,7 @@ def _download_group(
             manifest_context=manifest_context,
             validate_checksum=validate_checksum,
             user_agent=user_agent,
+            no_count=no_count,
         )
 
 
@@ -1414,6 +1443,7 @@ def download(
     validate_checksum: bool = False,
     manifest_context=None,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download datasets from databus.
 
@@ -1469,6 +1499,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif file is not None:
                 print(f"Downloading file: {databusURI}")
@@ -1496,6 +1527,7 @@ def download(
                     validate_checksum=validate_checksum,
                     expected_checksum=expected,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif version is not None:
                 print(f"Downloading version: {databusURI}")
@@ -1514,6 +1546,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif artifact is not None:
                 print(
@@ -1535,6 +1568,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif group is not None and group != "collections":
                 print(
@@ -1556,6 +1590,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif account is not None:
                 print("accountId not supported yet")  # TODO
@@ -1600,4 +1635,5 @@ def download(
                 validate_checksum=validate_checksum,
                 checksums=checksums if checksums else None,
                 user_agent=user_agent,
+                no_count=no_count,
             )
