@@ -476,8 +476,8 @@ def convert_quads_to_csv(
     A companion .meta.json file is generated to preserve datatype and
     language tag information.
 
-    The default graph (if present) is skipped — only triples within named
-    graphs are represented, since the 'graph' column requires a graph URI.
+    Triples in the default graph have no graph URI, so their 'graph' cell is
+    left empty. Plain JSON-LD files usually contain only a default graph.
 
     Args:
         input_file: Path to input quads file.
@@ -487,13 +487,12 @@ def convert_quads_to_csv(
     """
     d = _quad_handler.read(input_file, input_format)
 
-    # Collect all predicates across all named graphs (sorted for determinism)
+    # Collect all predicates across all graphs (sorted for determinism)
     all_predicates = sorted(
         set(
             str(p)
             for named_graph in d.graphs()
             for s, p, o in named_graph
-            if str(named_graph.identifier) not in ("urn:x-rdflib:default", "")
         )
     )
 
@@ -504,9 +503,9 @@ def convert_quads_to_csv(
     for named_graph in d.graphs():
         graph_id = str(named_graph.identifier)
 
-        # Skip the default graph — no meaningful graph URI for the column
-        if graph_id in ("urn:x-rdflib:default", ""):
-            continue
+        # The default graph has no URI, so its rows get an empty graph cell
+        if graph_id == "urn:x-rdflib:default":
+            graph_id = ""
 
         for s, p, o in named_graph:
             subj = _term_to_str(s)
