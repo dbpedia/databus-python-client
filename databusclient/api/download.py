@@ -7,7 +7,7 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
@@ -444,6 +444,38 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
     return checksums
 
 
+def _server_address(url):
+    """Return a normalized server address for a download URL."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Cannot resolve download redirect without counting to a valid server.")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    return parsed.hostname, port
+
+
+def _get_download_response(source_url, url, headers, no_count, get):
+    """Check every redirect before a no-count download sends a GET."""
+    if not no_count:
+        return get(url, headers=headers, stream=True, timeout=30)
+    source_server = _server_address(source_url)
+    current_headers = dict(headers)
+    for _ in range(11):
+        if _server_address(url) == source_server:
+            raise ValueError("Cannot resolve download redirect without counting: destination is the source server.")
+        response = get(url, headers=dict(current_headers), stream=True, timeout=30, allow_redirects=False)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get("Location")
+        response.close()
+        if not location:
+            raise ValueError("Cannot resolve download redirect without counting: missing Location.")
+        next_url = urljoin(url, location)
+        if (_server_address(url), urlparse(url).scheme) != (_server_address(next_url), urlparse(next_url).scheme):
+            current_headers.pop("Authorization", None)
+        url = next_url
+    raise ValueError("Cannot resolve download redirect without counting: too many redirects.")
+
+
 def _download_file(
     url,
     localDir,
@@ -460,6 +492,7 @@ def _download_file(
     expected_checksum: str | None = None,
     manifest_context=None,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download a file from the internet with a progress bar using tqdm.
 
@@ -501,7 +534,19 @@ def _download_file(
         "User-Agent": DEFAULT_USER_AGENT if user_agent is None else user_agent,
         "Accept-Encoding": "identity",  # Keep Content-Length consistent with the body.
     }
-    response = requests.get(source_url, headers=headers, stream=True, timeout=30)
+    if no_count:
+        # Never fall back to a counted GET if the redirect cannot be resolved.
+        head = requests.head(source_url, headers=headers, allow_redirects=False, timeout=30)
+        try:
+            location = head.headers.get("Location")
+            if head.status_code not in (301, 302, 303, 307, 308) or not location:
+                raise ValueError("Cannot resolve download redirect without counting; HEAD did not return a redirect.")
+            destination = urljoin(source_url, location)
+        finally:
+            head.close()
+        response = _get_download_response(source_url, destination, headers, True, requests.get)
+    else:
+        response = requests.get(source_url, headers=headers, stream=True, timeout=30)
 
     # --- 2. Retry at the server that returned 401 ---
     # A storage challenge has already gone through Databus, so retry there directly.
@@ -510,7 +555,7 @@ def _download_file(
         if urlparse(challenge_url).hostname not in VAULT_REQUIRED_HOSTS:
             response.close()
             with _DownloadApiKeySession(challenge_url, databus_key) as session:
-                response = session.get(challenge_url, headers=headers, stream=True, timeout=30)
+                response = _get_download_response(source_url, challenge_url, headers, no_count, session.get)
 
     # --- 3. Handle Vault challenges and other authorization errors ---
     # An API-key retry can also redirect to Vault.
@@ -537,7 +582,7 @@ def _download_file(
         )
         headers["Authorization"] = f"Bearer {vault_token}"
 
-        response = requests.get(challenge_url, headers=headers, stream=True, timeout=30)
+        response = _get_download_response(source_url, challenge_url, headers, no_count, requests.get)
 
         # Map common auth failures to friendly messages
         if response.status_code == 401:
@@ -870,6 +915,7 @@ def _download_files(
     validate_checksum: bool = False,
     checksums: dict | None = None,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download multiple files from the databus.
 
@@ -910,6 +956,7 @@ def _download_files(
             expected_checksum=expected,
             manifest_context=manifest_context,
             user_agent=user_agent,
+            no_count=no_count,
         )
 
 
@@ -1062,6 +1109,7 @@ def _download_collection(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download all files in a databus collection.
 
@@ -1108,6 +1156,7 @@ def _download_collection(
         validate_checksum=validate_checksum,
         checksums=checksums if checksums else None,
         user_agent=user_agent,
+        no_count=no_count,
     )
 
 
@@ -1126,6 +1175,7 @@ def _download_version(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download all files in a databus artifact version.
 
@@ -1170,6 +1220,7 @@ def _download_version(
         validate_checksum=validate_checksum,
         checksums=checksums,
         user_agent=user_agent,
+        no_count=no_count,
     )
 
 
@@ -1189,6 +1240,7 @@ def _download_artifact(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download files in a databus artifact.
 
@@ -1240,6 +1292,7 @@ def _download_artifact(
             validate_checksum=validate_checksum,
             checksums=checksums,
             user_agent=user_agent,
+            no_count=no_count,
         )
 
 
@@ -1320,6 +1373,7 @@ def _download_group(
     manifest_context=None,
     validate_checksum: bool = False,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download files in a databus group.
 
@@ -1360,6 +1414,7 @@ def _download_group(
             manifest_context=manifest_context,
             validate_checksum=validate_checksum,
             user_agent=user_agent,
+            no_count=no_count,
         )
 
 
@@ -1414,6 +1469,7 @@ def download(
     validate_checksum: bool = False,
     manifest_context=None,
     user_agent: str | None = None,
+    no_count: bool = False,
 ) -> None:
     """Download datasets from databus.
 
@@ -1469,6 +1525,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif file is not None:
                 print(f"Downloading file: {databusURI}")
@@ -1496,6 +1553,7 @@ def download(
                     validate_checksum=validate_checksum,
                     expected_checksum=expected,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif version is not None:
                 print(f"Downloading version: {databusURI}")
@@ -1514,6 +1572,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif artifact is not None:
                 print(
@@ -1535,6 +1594,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif group is not None and group != "collections":
                 print(
@@ -1556,6 +1616,7 @@ def download(
                     manifest_context=manifest_context,
                     validate_checksum=validate_checksum,
                     user_agent=user_agent,
+                    no_count=no_count,
                 )
             elif account is not None:
                 print("accountId not supported yet")  # TODO
@@ -1600,4 +1661,5 @@ def download(
                 validate_checksum=validate_checksum,
                 checksums=checksums if checksums else None,
                 user_agent=user_agent,
+                no_count=no_count,
             )

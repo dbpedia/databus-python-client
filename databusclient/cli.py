@@ -324,6 +324,7 @@ def deploy(
 @click.option(
     "--validate-checksum", is_flag=True, help="Validate checksums of downloaded files"
 )
+@click.option("--no-count", is_flag=True, help="Resolve file redirects with HEAD to avoid counting downloads.")
 @click.option(
     "--user-agent",
     help="Override the HTTP User-Agent header for file download requests.",
@@ -345,6 +346,7 @@ def download(
     validate_checksum,
     manifest_path,
     user_agent,
+    no_count,
 ):
     """
     Download datasets from databus, optionally using vault access if vault options are provided.
@@ -375,6 +377,7 @@ def download(
             "all_versions": all_versions,
             "validate_checksum": validate_checksum,
             "user_agent": user_agent,
+            "no_count": no_count,
             "authurl": authurl,
             "clientid": clientid,
         })
@@ -395,6 +398,7 @@ def download(
             graph_mode=graph_mode,
             validate_checksum=validate_checksum,
             user_agent=user_agent,
+            no_count=no_count,
             manifest_context=manifest_context,
         )
     except DownloadAuthError as e:
