@@ -444,6 +444,38 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
     return checksums
 
 
+def _server_address(url):
+    """Return a normalized server address for a download URL."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Cannot resolve download redirect without counting to a valid server.")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    return parsed.hostname, port
+
+
+def _get_download_response(source_url, url, headers, no_count, get):
+    """Check every redirect before a no-count download sends a GET."""
+    if not no_count:
+        return get(url, headers=headers, stream=True, timeout=30)
+    source_server = _server_address(source_url)
+    current_headers = dict(headers)
+    for _ in range(11):
+        if _server_address(url) == source_server:
+            raise ValueError("Cannot resolve download redirect without counting: destination is the source server.")
+        response = get(url, headers=dict(current_headers), stream=True, timeout=30, allow_redirects=False)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get("Location")
+        response.close()
+        if not location:
+            raise ValueError("Cannot resolve download redirect without counting: missing Location.")
+        next_url = urljoin(url, location)
+        if (_server_address(url), urlparse(url).scheme) != (_server_address(next_url), urlparse(next_url).scheme):
+            current_headers.pop("Authorization", None)
+        url = next_url
+    raise ValueError("Cannot resolve download redirect without counting: too many redirects.")
+
+
 def _download_file(
     url,
     localDir,
@@ -510,15 +542,9 @@ def _download_file(
             if head.status_code not in (301, 302, 303, 307, 308) or not location:
                 raise ValueError("Cannot resolve download redirect without counting; HEAD did not return a redirect.")
             destination = urljoin(source_url, location)
-            origin = urlparse(source_url)
-            target = urlparse(destination)
-            if (target.scheme not in ("http", "https") or not target.hostname
-                    or target.username or target.password
-                    or (target.hostname, target.port) == (origin.hostname, origin.port)):
-                raise ValueError("Cannot resolve download redirect to a separate file server without counting.")
         finally:
             head.close()
-        response = requests.get(destination, headers=headers, stream=True, timeout=30)
+        response = _get_download_response(source_url, destination, headers, True, requests.get)
     else:
         response = requests.get(source_url, headers=headers, stream=True, timeout=30)
 
@@ -529,7 +555,7 @@ def _download_file(
         if urlparse(challenge_url).hostname not in VAULT_REQUIRED_HOSTS:
             response.close()
             with _DownloadApiKeySession(challenge_url, databus_key) as session:
-                response = session.get(challenge_url, headers=headers, stream=True, timeout=30)
+                response = _get_download_response(source_url, challenge_url, headers, no_count, session.get)
 
     # --- 3. Handle Vault challenges and other authorization errors ---
     # An API-key retry can also redirect to Vault.
@@ -556,7 +582,7 @@ def _download_file(
         )
         headers["Authorization"] = f"Bearer {vault_token}"
 
-        response = requests.get(challenge_url, headers=headers, stream=True, timeout=30)
+        response = _get_download_response(source_url, challenge_url, headers, no_count, requests.get)
 
         # Map common auth failures to friendly messages
         if response.status_code == 401:

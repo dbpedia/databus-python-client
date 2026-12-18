@@ -42,3 +42,35 @@ def test_cli_forwards_no_count(monkeypatch):
     result = CliRunner().invoke(app, ["download", "--no-count", SOURCE])
     assert result.exit_code == 0, result.output
     assert api.call_args.kwargs["no_count"] is True
+
+
+@pytest.mark.parametrize("source,alias", [
+    (SOURCE, SOURCE.replace(".org/", ".org:443/")),
+    ("http://databus.example/file", "http://databus.example:80/file"),
+])
+def test_no_count_rejects_default_port_alias(source, alias):
+    get = Mock()
+    with pytest.raises(ValueError, match="source server"):
+        download._get_download_response(source, alias, {}, True, get)
+    get.assert_not_called()
+
+
+def test_no_count_checks_every_redirect_before_get():
+    first = Mock(status_code=302, headers={"Location": "https://cdn.example.org/file"})
+    second = Mock(status_code=307, headers={"Location": SOURCE})
+    get = Mock(side_effect=[first, second])
+    with pytest.raises(ValueError, match="source server"):
+        download._get_download_response(SOURCE, DESTINATION, {}, True, get)
+    assert [call.args[0] for call in get.call_args_list] == [DESTINATION, "https://cdn.example.org/file"]
+    assert all(call.kwargs["allow_redirects"] is False for call in get.call_args_list)
+    first.close.assert_called_once()
+    second.close.assert_called_once()
+
+
+def test_no_count_drops_bearer_on_cross_server_redirect():
+    redirect = Mock(status_code=302, headers={"Location": "https://cdn.example.org/file"})
+    success = Mock(status_code=200)
+    get = Mock(side_effect=[redirect, success])
+    assert download._get_download_response(SOURCE, DESTINATION, {"Authorization": "Bearer token"}, True, get) is success
+    assert "Authorization" in get.call_args_list[0].kwargs["headers"]
+    assert "Authorization" not in get.call_args_list[1].kwargs["headers"]

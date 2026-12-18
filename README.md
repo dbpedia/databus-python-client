@@ -127,6 +127,8 @@ The command-line interface provides commands for downloading, deploying, and del
 
 The `download` command retrieves Databus files, versions, artifacts, groups, collections, or SPARQL query results. It supports authentication, checksum validation, compression conversion, and RDF or tabular format conversion. See the [download docs](doc/cli-usage.md#cli-download). Use `--no-count` for monitoring downloads that should avoid incrementing Databus counters. The client resolves the file redirect with HEAD and fails if it cannot find a separate file server.
 
+Use a client version that supports `no_count` when running workflows or replaying manifests that require it. Older clients may ignore the setting and count downloads.
+
 <a id="cli-deploy"></a>
 ### Deploy
 
