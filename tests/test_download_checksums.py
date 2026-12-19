@@ -220,6 +220,26 @@ def test_resolve_keeps_http_scheme(monkeypatch):
     assert fetched == ["http://localhost:3000/acc/grp/art/1.0"]
 
 
+
+def test_checksum_lookups_send_api_key_only_over_https(monkeypatch):
+    fetched = []
+
+    def fake_fetch(uri, databus_key=None):
+        fetched.append((uri, databus_key))
+        return "{}"
+
+    monkeypatch.setattr(dl, "fetch_databus_jsonld", fake_fetch)
+    http_file = "http://localhost:3000/acc/grp/art/1.0/data.nt"
+    dl._resolve_checksums_for_urls([http_file, FILE_A], "key")
+    dl.get_expected_checksum(http_file, "key")
+    dl.get_expected_checksum(FILE_A, "key")
+    assert fetched == [
+        ("http://localhost:3000/acc/grp/art/1.0", None),
+        (VERSION, "key"),
+        ("http://localhost:3000/acc/grp/art/1.0", None),
+        (VERSION, "key"),
+    ]
+
 def test_sparql_endpoint_keeps_http_scheme(monkeypatch, tmp_path):
     endpoints = []
     monkeypatch.setattr(

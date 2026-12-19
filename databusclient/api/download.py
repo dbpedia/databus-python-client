@@ -277,7 +277,9 @@ def get_expected_checksum(databusURI: str, databus_key: str) -> str | None:
         if version is not None:
             scheme = urlparse(databusURI).scheme or "https"
             version_uri = f"{scheme}://{host}/{account}/{group}/{artifact}/{version}"
-            json_str = fetch_databus_jsonld(version_uri, databus_key=databus_key)
+            # Never send the API key in cleartext.
+            key = databus_key if scheme == "https" else None
+            json_str = fetch_databus_jsonld(version_uri, databus_key=key)
             checks = _extract_checksums_from_jsonld(json_str)
             expected = checks.get(databusURI) or checks.get(
                 "https://" + databusURI.removeprefix("http://").removeprefix("https://")
@@ -435,7 +437,9 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
     checksums: dict = {}
     for version_uri, urls_in_version in versions_map.items():
         try:
-            json_str = fetch_databus_jsonld(version_uri, databus_key=databus_key)
+            # Never send the API key in cleartext.
+            key = databus_key if version_uri.startswith("https://") else None
+            json_str = fetch_databus_jsonld(version_uri, databus_key=key)
             extracted_checksums = _extract_checksums_from_jsonld(json_str)
             for url in urls_in_version:
                 if url in extracted_checksums:
