@@ -203,3 +203,103 @@ def test_expected_checksum_fetch_error_warns_and_returns_none(monkeypatch, capsy
     monkeypatch.setattr(dl, "fetch_databus_jsonld", fail_fetch)
     assert dl.get_expected_checksum(FILE_A, None) is None
     assert "WARNING: Could not fetch checksum" in capsys.readouterr().out
+
+
+# --- http:// Databus (#168) ---
+
+
+def test_resolve_keeps_http_scheme(monkeypatch):
+    fetched = []
+
+    def fake_fetch(uri, databus_key=None):
+        fetched.append(uri)
+        return "{}"
+
+    monkeypatch.setattr(dl, "fetch_databus_jsonld", fake_fetch)
+    dl._resolve_checksums_for_urls(["http://localhost:3000/acc/grp/art/1.0/data.nt"], None)
+    assert fetched == ["http://localhost:3000/acc/grp/art/1.0"]
+
+
+
+def test_checksum_lookups_send_api_key_only_over_https(monkeypatch):
+    fetched = []
+
+    def fake_fetch(uri, databus_key=None):
+        fetched.append((uri, databus_key))
+        return "{}"
+
+    monkeypatch.setattr(dl, "fetch_databus_jsonld", fake_fetch)
+    http_file = "http://localhost:3000/acc/grp/art/1.0/data.nt"
+    dl._resolve_checksums_for_urls([http_file, FILE_A], "key")
+    dl.get_expected_checksum(http_file, "key")
+    dl.get_expected_checksum(FILE_A, "key")
+    assert fetched == [
+        ("http://localhost:3000/acc/grp/art/1.0", None),
+        (VERSION, "key"),
+        ("http://localhost:3000/acc/grp/art/1.0", None),
+        (VERSION, "key"),
+    ]
+
+def test_sparql_endpoint_keeps_http_scheme(monkeypatch, tmp_path):
+    endpoints = []
+    monkeypatch.setattr(
+        dl, "_download_collection", lambda uri, endpoint, *a, **kw: endpoints.append(endpoint)
+    )
+    dl.download(str(tmp_path), None, ["http://localhost:3000/acc/collections/my-collection"])
+    assert endpoints == ["http://localhost:3000/sparql"]
+
+
+def test_validate_checksum_rejects_corrupted_file_on_http_databus(tmp_path):
+    """A file URI on an http:// Databus must still be checked against its version metadata."""
+    from hashlib import sha256
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    published = b"<urn:s> <urn:p> <urn:o> .\n"
+    served = b"<urn:s> <urn:p> <urn:corrupted> .\n"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            base = f"http://127.0.0.1:{self.server.server_port}"
+            if self.path == "/acc/grp/art/1.0":
+                body = version_jsonld_at(base, sha256(published).hexdigest()).encode()
+            elif self.path == "/acc/grp/art/1.0/data.nt":
+                body = served
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            self.send_response(405)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            file_uri = f"http://127.0.0.1:{server.server_port}/acc/grp/art/1.0/data.nt"
+            with pytest.raises(OSError, match="Checksum mismatch"):
+                dl.download(str(tmp_path), None, [file_uri], validate_checksum=True)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def version_jsonld_at(base, sha):
+    version = f"{base}/acc/grp/art/1.0"
+    return json.dumps(
+        {
+            "@graph": [
+                {"@id": version, "@type": "Version"},
+                {"@type": "Part", "file": f"{version}/data.nt", "sha256sum": sha},
+            ]
+        }
+    )
