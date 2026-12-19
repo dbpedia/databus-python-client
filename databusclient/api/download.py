@@ -275,7 +275,8 @@ def get_expected_checksum(databusURI: str, databus_key: str) -> str | None:
 
     try:
         if version is not None:
-            version_uri = f"https://{host}/{account}/{group}/{artifact}/{version}"
+            scheme = urlparse(databusURI).scheme or "https"
+            version_uri = f"{scheme}://{host}/{account}/{group}/{artifact}/{version}"
             json_str = fetch_databus_jsonld(version_uri, databus_key=databus_key)
             checks = _extract_checksums_from_jsonld(json_str)
             expected = checks.get(databusURI) or checks.get(
@@ -427,7 +428,8 @@ def _resolve_checksums_for_urls(file_urls: List[str], databus_key: str | None) -
             continue
         if host is None or accountId is None or groupId is None or artifactId is None:
             continue
-        version_uri = f"https://{host}/{accountId}/{groupId}/{artifactId}/{versionId}"
+        scheme = urlparse(file_url).scheme or "https"
+        version_uri = f"{scheme}://{host}/{accountId}/{groupId}/{artifactId}/{versionId}"
         versions_map.setdefault(version_uri, []).append(file_url)
 
     checksums: dict = {}
@@ -1448,7 +1450,7 @@ def download(
         if databusURI.startswith("http://") or databusURI.startswith("https://"):
             # Auto-detect sparql endpoint from host if not given
             if uri_endpoint is None:
-                uri_endpoint = f"https://{host}/sparql"
+                uri_endpoint = f"{urlparse(databusURI).scheme}://{host}/sparql"
             print(f"SPARQL endpoint {uri_endpoint}")
 
             if group == "collections" and artifact is not None:
