@@ -9,6 +9,7 @@ for passing to ``deploy_from_metadata``.
 import hashlib
 import os
 import posixpath
+import shutil
 import subprocess
 from urllib.parse import quote, urljoin
 
@@ -62,40 +63,57 @@ def upload_to_webdav(
 
     Returns:
         A list of dicts with keys: ``filename``, ``checksum``, ``size``, ``url``.
-    """
-    result = []
-    for path in source_paths:
-        if not os.path.exists(path):
-            print(f"Path not found: {path}")
-            continue
 
+    Raises:
+        ValueError: If ``source_paths`` is empty, a directory contains no files,
+            or two sources share the same basename.
+        FileNotFoundError: If any source path does not exist.
+        RuntimeError: If rclone is not installed or exits with a non-zero status.
+            Files from earlier ``source_paths`` may already have been uploaded.
+    """
+    if not source_paths:
+        raise ValueError("source_paths must not be empty.")
+
+    missing = [path for path in source_paths if not os.path.exists(path)]
+    if missing:
+        raise FileNotFoundError(f"Source path(s) not found: {', '.join(missing)}")
+
+    prepared = []
+    seen_basenames = set()
+    for path in source_paths:
         abs_path = os.path.abspath(path)
         basename = os.path.basename(abs_path)
+        if basename in seen_basenames:
+            raise ValueError(f"Duplicate source basename: '{basename}'")
+        seen_basenames.add(basename)
+
         files = get_all_files(abs_path)
+        if not files:
+            raise ValueError(f"Directory contains no files to upload: '{path}'")
+        prepared.append((path, abs_path, basename, files))
 
+    if shutil.which("rclone") is None:
+        raise RuntimeError("rclone not found on PATH. Install rclone and retry.")
+
+    result = []
+    for path, abs_path, basename, files in prepared:
         tmp_results = []
-
         for file in files:
             checksum, size = compute_sha256_and_length(file)
 
             if os.path.isdir(path):
-                rel_file = os.path.relpath(file, abs_path)
-                # Normalize to POSIX for WebDAV/URLs
-                rel_file = rel_file.replace(os.sep, "/")
+                rel_file = os.path.relpath(file, abs_path).replace(os.sep, "/")
                 remote_webdav_path = posixpath.join(remote_path, basename, rel_file)
             else:
                 remote_webdav_path = posixpath.join(remote_path, os.path.basename(file))
 
-            # Preserve scheme/host and percent-encode path segments
             url = urljoin(
                 webdav_url.rstrip("/") + "/",
                 quote(remote_webdav_path.lstrip("/"), safe="/"),
             )
-
-            filename = os.path.basename(file)
             tmp_results.append(
                 {
-                    "filename": filename,
+                    "filename": os.path.basename(file),
                     "checksum": checksum,
                     "size": size,
                     "url": url,
@@ -103,21 +121,24 @@ def upload_to_webdav(
             )
 
         dest_subpath = posixpath.join(remote_path.lstrip("/"), basename)
-        if os.path.isdir(path):
-            destination = f"{remote_name}:{dest_subpath}"
-            command = ["rclone", "copy", abs_path, destination, "--progress"]
-        else:
-            destination = f"{remote_name}:{dest_subpath}"
-            command = ["rclone", "copyto", abs_path, destination, "--progress"]
+        destination = f"{remote_name}:{dest_subpath}"
+        subcommand = "copy" if os.path.isdir(path) else "copyto"
+        command = ["rclone", subcommand, abs_path, destination, "--progress"]
 
         print(f"Upload: {path} → {destination}")
         try:
             subprocess.run(command, check=True)
-            result.extend(tmp_results)
-            print("✅ Uploaded successfully.\n")
-        except subprocess.CalledProcessError as e:
-            print(f"❌ Error uploading {path}: {e}\n")
-        except FileNotFoundError:
-            print("❌ rclone not found on PATH. Install rclone and retry.")
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "rclone not found on PATH. Install rclone and retry."
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                f"Failed to upload '{path}' to '{destination}' "
+                f"(rclone exited with status {exc.returncode})"
+            ) from exc
+
+        result.extend(tmp_results)
+        print("✅ Uploaded successfully.\n")
 
     return result
