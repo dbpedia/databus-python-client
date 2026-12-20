@@ -87,16 +87,18 @@ def upload_to_webdav(
             raise ValueError(f"Duplicate source basename: '{basename}'")
         seen_basenames.add(basename)
 
-        files = get_all_files(abs_path)
-        if not files:
+        if not get_all_files(abs_path):
             raise ValueError(f"Directory contains no files to upload: '{path}'")
-        prepared.append((path, abs_path, basename, files))
+        prepared.append((path, abs_path, basename))
 
     if shutil.which("rclone") is None:
         raise RuntimeError("rclone not found on PATH. Install rclone and retry.")
 
     result = []
-    for path, abs_path, basename, files in prepared:
+    for path, abs_path, basename in prepared:
+        files = get_all_files(abs_path)
+        if not files:
+            raise ValueError(f"Directory contains no files to upload: '{path}'")
         tmp_results = []
         for file in files:
             checksum, size = compute_sha256_and_length(file)

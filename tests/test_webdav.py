@@ -202,3 +202,28 @@ def test_workflow_deploy_step_skips_deploy_when_upload_fails(monkeypatch):
     with pytest.raises(RuntimeError, match=re.escape("rclone exited with status 1")):
         DeployStep()._run_webdav_mode(resolved, "deploy")
     assert deploy_called is False
+
+
+def test_upload_to_webdav_refreshes_directory_listing_before_upload(tmp_path, monkeypatch):
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "first.ttl").write_bytes(b"1")
+    (dir_b / "initial.ttl").write_bytes(b"2")
+
+    calls = 0
+
+    def fake_run(cmd, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            (dir_b / "added_later.ttl").write_bytes(b"3")
+
+    monkeypatch.setattr(webdav.subprocess, "run", fake_run)
+
+    metadata = webdav.upload_to_webdav(
+        [str(dir_a), str(dir_b)], "nextcloud", "uploads", "https://cloud.example.com/webdav"
+    )
+    filenames = {entry["filename"] for entry in metadata}
+    assert filenames == {"first.ttl", "initial.ttl", "added_later.ttl"}
