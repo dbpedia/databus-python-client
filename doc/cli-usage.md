@@ -426,7 +426,7 @@ Download steps accept an optional `user_agent` field, equivalent to `download --
 
 **Environment variables:** any value written as `${VARIABLE_NAME}` is resolved from the environment when the workflow starts. If the variable is not set, the workflow fails immediately with a clear error before any step runs — credentials should always be passed this way, never written directly in the file.
 
-**Step chaining:** a step's outputs can be referenced by later steps using `${steps.step_name.output_key}`:
+**Step chaining:** a step's outputs can be referenced by later steps using `${steps.step_name.output_key}` (so step names cannot contain a `.`):
 - `${steps.name.output_files}` — local file paths produced by a `download` step.
 - `${steps.name.output_urls}` — the actual, redirect-resolved source URL(s) the file was downloaded from, useful for redeploying an unmodified file via classic deploy mode.
 
