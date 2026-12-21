@@ -109,14 +109,6 @@ def _validate_step(step: Any, index: int, seen_names: set) -> Dict[str, Any]:
     if not name or not isinstance(name, str):
         raise WorkflowParseError(f"Step at index {index} is missing a valid 'name'.")
 
-    # ${steps.<name>.<key>} ends the step name at the first '.', so a step
-    # with a '.' in its name could never be referenced by a later step.
-    if "." in name:
-        raise WorkflowParseError(
-            f"Step name '{name}' must not contain '.', "
-            "so that it can be referenced as ${steps.<name>.<key>}."
-        )
-
     if name in seen_names:
         raise WorkflowParseError(f"Duplicate step name '{name}'. Step names must be unique.")
     seen_names.add(name)
@@ -189,6 +181,16 @@ def parse_workflow(path: str) -> Dict[str, Any]:
         validated = _validate_step(step, index, seen_names)
         substituted = _substitute_value(validated, validated["name"])
         validated_steps.append(substituted)
+
+    # ${steps.<name>.<key>} ends the step name at the first '.', so a step
+    # with a '.' in its name could never be referenced by a later step.
+    # Checked on the name after ${ENV} substitution.
+    for step in validated_steps:
+        if "." in step["name"]:
+            raise WorkflowParseError(
+                f"Step name '{step['name']}' must not contain '.', "
+                "so that it can be referenced as ${steps.<name>.<key>}."
+            )
 
     return {
         "manifest": raw.get("manifest"),
