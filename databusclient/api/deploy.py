@@ -159,7 +159,13 @@ def _get_file_stats(distribution_str: str) -> Tuple[Optional[str], Optional[int]
 
     metadata_list = distribution_str.split("|")[1:]
     # check whether there is the shasum:length tuple separated by :
-    if len(metadata_list) == 0 or ":" not in metadata_list[-1]:
+    # A content variant field (key=value) can also contain ':', e.g.
+    # "URL|scale=1:50000", but it is never the shasum:length tuple.
+    if (
+        len(metadata_list) == 0
+        or ":" not in metadata_list[-1]
+        or "=" in metadata_list[-1]
+    ):
         return None, None
 
     last_arg_split = metadata_list[-1].split(":")
