@@ -11,10 +11,9 @@ URL = "https://example.org/data.ttl"
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, chunks=(b"helloworld",), headers=None, url=None):
+    def __init__(self, status_code=200, chunks=(b"helloworld",), headers=None, url=""):
         self.status_code = status_code
-        if url is not None:
-            self.url = url
+        self.url = url
         self._chunks = chunks
         self.headers = dict(headers or {})
         self.closed = False
@@ -61,7 +60,6 @@ def _serve(monkeypatch, *responses):
         sent.append((headers.get("Range"), headers.get("If-Range")))
         return queue.pop(0)
 
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(200))
     monkeypatch.setattr("requests.get", fake_get)
     monkeypatch.setattr(dl, "time", SimpleNamespace(sleep=lambda s: None))
     return sent
@@ -340,3 +338,49 @@ def test_staged_payload_named_like_metadata_survives_a_sibling_download(monkeypa
 
     assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
     assert (tmp_path / STAGING / "files" / "data.ttl.json").read_bytes() == b"partial json"
+
+
+def test_resume_and_restart_answer_a_vault_challenge(monkeypatch, tmp_path):
+    # The range goes out again with the token; the restart starts at the original URL, so it is challenged too.
+    vault_url = f"https://{next(iter(dl.VAULT_REQUIRED_HOSTS))}/data.ttl"
+    _leave_partial(tmp_path)
+    monkeypatch.setattr(dl, "__get_vault_access__", lambda *a, **k: "token")
+    replies = [
+        FakeResponse(401, (), {"WWW-Authenticate": "Bearer"}, url=vault_url),
+        FakeResponse(416, (), url=vault_url),
+        FakeResponse(401, (), {"WWW-Authenticate": "Bearer"}, url=vault_url),
+        FakeResponse(200, (b"helloworld",), {"content-length": "10"}, url=vault_url),
+    ]
+    queue = list(replies)
+    sent = []
+
+    def fake_get(url, headers=None, **kwargs):
+        sent.append((url, headers.get("Range"), headers.get("Authorization")))
+        return queue.pop(0)
+
+    monkeypatch.setattr("requests.get", fake_get)
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=0, vault_token_file="token-file")
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert sent == [
+        (URL, "bytes=5-", None),
+        (vault_url, "bytes=5-", "Bearer token"),
+        (URL, None, None),
+        (vault_url, None, "Bearer token"),
+    ]
+    assert all(reply.closed for reply in replies)
+
+
+def test_redirected_download_is_resumed_through_the_original_url(monkeypatch, tmp_path):
+    # Databus redirects every request, so the partial file must be found again by the URL that was asked for.
+    mirror = "https://mirror.example.org/data.ttl"
+    first = _interrupted(ETag='"abc"')
+    second = _partial(5, b"world")
+    first.url = second.url = mirror
+    sent = _serve(monkeypatch, first, second)
+
+    dl._download_file(URL, localDir=str(tmp_path), max_retries=1)
+
+    assert (tmp_path / "data.ttl").read_bytes() == b"helloworld"
+    assert sent == [(None, None), ("bytes=5-", '"abc"')]

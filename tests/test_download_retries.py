@@ -16,8 +16,9 @@ from databusclient.manifest.replay import replay_manifest
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, content=b"hello world", headers=None, chunks=None):
+    def __init__(self, status_code=200, content=b"hello world", headers=None, chunks=None, url=""):
         self.status_code = status_code
+        self.url = url
         self._content = content
         self._chunks = chunks
         self.closed = False
@@ -54,16 +55,15 @@ def test_retry_succeeds_after_connect_timeout_with_exponential_backoff(
     monkeypatch, tmp_path, capsys
 ):
     sleeps = _stub_sleep(monkeypatch)
-    attempts = {"head": 0}
+    attempts = {"get": 0}
 
-    def fake_head(*args, **kwargs):
-        attempts["head"] += 1
-        if attempts["head"] <= 3:
+    def fake_get(*args, **kwargs):
+        attempts["get"] += 1
+        if attempts["get"] <= 3:
             raise requests.exceptions.ConnectTimeout("timed out")
-        return FakeResponse(status_code=200)
+        return FakeResponse(content=b"ok")
 
-    monkeypatch.setattr("requests.head", fake_head)
-    monkeypatch.setattr("requests.get", lambda *a, **k: FakeResponse(content=b"ok"))
+    monkeypatch.setattr("requests.get", fake_get)
 
     dl._download_file(
         "https://zenodo.org/records/1/files/data.ttl",
@@ -72,7 +72,7 @@ def test_retry_succeeds_after_connect_timeout_with_exponential_backoff(
     )
 
     assert (tmp_path / "data.ttl").read_bytes() == b"ok"
-    assert attempts["head"] == 4
+    assert attempts["get"] == 4
     assert sleeps == [1.0, 2.0, 4.0]
     out = capsys.readouterr().out
     assert "attempt 1/3" in out
@@ -85,7 +85,6 @@ def test_retry_succeeds_after_connect_timeout_with_exponential_backoff(
 def test_retry_succeeds_after_connection_error(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -106,7 +105,6 @@ def test_retry_succeeds_after_connection_error(monkeypatch, tmp_path):
 def test_retry_succeeds_on_transient_http_status(monkeypatch, tmp_path, capsys, status_code):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -127,7 +125,6 @@ def test_retry_succeeds_on_transient_http_status(monkeypatch, tmp_path, capsys, 
 def test_retry_respects_numeric_and_capped_retry_after_header(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -177,7 +174,6 @@ def test_retry_on_truncated_stream_and_chunked_encoding_error_closes_response(
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
     responses = []
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -206,7 +202,6 @@ def test_retry_on_truncated_stream_and_chunked_encoding_error_closes_response(
 
 def test_partial_file_is_removed_after_truncation_exhaustion(monkeypatch, tmp_path):
     _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     monkeypatch.setattr(
         "requests.get",
         lambda *a, **k: FakeResponse(
@@ -223,7 +218,6 @@ def test_partial_file_is_removed_after_truncation_exhaustion(monkeypatch, tmp_pa
 
 def test_partial_file_is_removed_after_mid_stream_error_exhaustion(monkeypatch, tmp_path):
     _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     monkeypatch.setattr(
         "requests.get",
         lambda *a, **k: FakeResponse(
@@ -242,18 +236,18 @@ def test_partial_file_is_removed_after_mid_stream_error_exhaustion(monkeypatch, 
 
 def test_retry_exhaustion_raises_and_logs_outcome(monkeypatch, tmp_path, capsys):
     sleeps = _stub_sleep(monkeypatch)
-    calls = {"head": 0}
+    calls = {"get": 0}
 
     def always_timeout(*args, **kwargs):
-        calls["head"] += 1
+        calls["get"] += 1
         raise requests.exceptions.ReadTimeout("still timing out")
 
-    monkeypatch.setattr("requests.head", always_timeout)
+    monkeypatch.setattr("requests.get", always_timeout)
 
     with pytest.raises(requests.exceptions.ReadTimeout):
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=2)
 
-    assert calls["head"] == 3
+    assert calls["get"] == 3
     assert sleeps == [1.0, 2.0]
     out = capsys.readouterr().out
     assert "Download failed" in out
@@ -262,7 +256,6 @@ def test_retry_exhaustion_raises_and_logs_outcome(monkeypatch, tmp_path, capsys)
 
 def test_retry_exhaustion_on_http_503_logs_status(monkeypatch, tmp_path, capsys):
     sleeps = _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     monkeypatch.setattr("requests.get", lambda *a, **k: FakeResponse(status_code=503))
 
     with pytest.raises(requests.exceptions.HTTPError):
@@ -276,18 +269,18 @@ def test_retry_exhaustion_on_http_503_logs_status(monkeypatch, tmp_path, capsys)
 
 def test_zero_max_retries_disables_retries(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
-    calls = {"head": 0}
+    calls = {"get": 0}
 
     def fail_once(*args, **kwargs):
-        calls["head"] += 1
+        calls["get"] += 1
         raise requests.exceptions.ConnectTimeout("timeout")
 
-    monkeypatch.setattr("requests.head", fail_once)
+    monkeypatch.setattr("requests.get", fail_once)
 
     with pytest.raises(requests.exceptions.ConnectTimeout):
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=0)
 
-    assert calls["head"] == 1
+    assert calls["get"] == 1
     assert sleeps == []
 
 
@@ -303,25 +296,24 @@ def test_invalid_max_retries_raises_value_error(tmp_path, invalid_value):
 
 def test_ssl_error_does_not_retry(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
-    calls = {"head": 0}
+    calls = {"get": 0}
 
     def ssl_fail(*args, **kwargs):
-        calls["head"] += 1
+        calls["get"] += 1
         raise requests.exceptions.SSLError("certificate verify failed")
 
-    monkeypatch.setattr("requests.head", ssl_fail)
+    monkeypatch.setattr("requests.get", ssl_fail)
 
     with pytest.raises(requests.exceptions.SSLError):
         dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=3)
 
-    assert calls["head"] == 1
+    assert calls["get"] == 1
     assert sleeps == []
 
 
 def test_forbidden_403_does_not_retry(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def forbidden(*args, **kwargs):
         calls["get"] += 1
@@ -339,7 +331,6 @@ def test_forbidden_403_does_not_retry(monkeypatch, tmp_path):
 def test_not_found_404_skips_without_retry(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def not_found(*args, **kwargs):
         calls["get"] += 1
@@ -357,7 +348,6 @@ def test_not_found_404_skips_without_retry(monkeypatch, tmp_path):
 def test_checksum_mismatch_does_not_retry(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -384,7 +374,6 @@ def test_checksum_validation_succeeds_after_retry(monkeypatch, tmp_path):
     payload = b"valid payload"
     expected = hashlib.sha256(payload).hexdigest()
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -410,7 +399,6 @@ def test_checksum_validation_succeeds_after_retry(monkeypatch, tmp_path):
 def test_manifest_records_single_entry_after_retry(monkeypatch, tmp_path):
     _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     def fake_get(*args, **kwargs):
         calls["get"] += 1
@@ -536,7 +524,6 @@ def test_cli_rejects_negative_max_retries():
 
 def test_response_closed_on_503_403_and_404_error_paths(monkeypatch, tmp_path):
     _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
 
     r_503_first = FakeResponse(status_code=503)
     r_200 = FakeResponse(content=b"ok")
@@ -561,7 +548,6 @@ def test_response_closed_on_503_403_and_404_error_paths(monkeypatch, tmp_path):
 def test_keyboard_interrupt_removes_partial_file(monkeypatch, tmp_path):
     sleeps = _stub_sleep(monkeypatch)
     calls = {"get": 0}
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     resp = FakeResponse(
         status_code=200,
         headers={"content-length": "10"},
@@ -584,25 +570,9 @@ def test_keyboard_interrupt_removes_partial_file(monkeypatch, tmp_path):
     assert sleeps == []
 
 
-def test_head_503_falls_through_to_get_and_succeeds(monkeypatch, tmp_path):
-    sleeps = _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=503))
-    monkeypatch.setattr("requests.get", lambda *a, **k: FakeResponse(content=b"from get"))
-
-    dl._download_file("https://example.org/file.ttl", localDir=str(tmp_path), max_retries=2)
-
-    assert (tmp_path / "file.ttl").read_bytes() == b"from get"
-    assert sleeps == []
-
-
-def test_user_agent_sent_on_head_and_get_for_every_retry(monkeypatch, tmp_path):
+def test_user_agent_sent_for_every_retry(monkeypatch, tmp_path):
     _stub_sleep(monkeypatch)
-    seen_head_ua = []
     seen_get_ua = []
-
-    def fake_head(url, headers=None, **kwargs):
-        seen_head_ua.append((headers or {}).get("User-Agent"))
-        return FakeResponse(status_code=200)
 
     def fake_get(url, headers=None, **kwargs):
         seen_get_ua.append((headers or {}).get("User-Agent"))
@@ -610,7 +580,6 @@ def test_user_agent_sent_on_head_and_get_for_every_retry(monkeypatch, tmp_path):
             return FakeResponse(status_code=503)
         return FakeResponse(content=b"ok")
 
-    monkeypatch.setattr("requests.head", fake_head)
     monkeypatch.setattr("requests.get", fake_get)
 
     dl._download_file(
@@ -620,7 +589,6 @@ def test_user_agent_sent_on_head_and_get_for_every_retry(monkeypatch, tmp_path):
         max_retries=2,
     )
 
-    assert seen_head_ua == ["CustomBot/1.0", "CustomBot/1.0"]
     assert seen_get_ua == ["CustomBot/1.0", "CustomBot/1.0"]
 
 
@@ -665,12 +633,11 @@ def test_vault_auth_retry_sends_authorization_and_closes_401_response(
     vault_host = next(iter(dl.VAULT_REQUIRED_HOSTS))
     url = f"https://{vault_host}/protected/data.ttl"
 
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     monkeypatch.setattr(dl, "__get_vault_access__", lambda *a, **k: "secret-access-token")
 
-    r_401_1 = FakeResponse(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    r_401_1 = FakeResponse(status_code=401, headers={"WWW-Authenticate": "Bearer"}, url=url)
     r_503 = FakeResponse(status_code=503)
-    r_401_2 = FakeResponse(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    r_401_2 = FakeResponse(status_code=401, headers={"WWW-Authenticate": "Bearer"}, url=url)
     r_200 = FakeResponse(content=b"protected-data")
     seq = iter([r_401_1, r_503, r_401_2, r_200])
     seen_auth_headers = []
@@ -709,7 +676,6 @@ def test_open_permission_error_preserves_existing_file(monkeypatch, tmp_path):
     existing.write_bytes(b"original-content")
 
     _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     monkeypatch.setattr("requests.get", lambda *a, **k: FakeResponse(content=b"new"))
 
     real_open = builtins.open
@@ -731,7 +697,6 @@ def test_open_permission_error_preserves_existing_file(monkeypatch, tmp_path):
 
 def test_retry_ending_in_404_does_not_log_download_succeeded(monkeypatch, tmp_path, capsys):
     _stub_sleep(monkeypatch)
-    monkeypatch.setattr("requests.head", lambda *a, **k: FakeResponse(status_code=200))
     seq = iter([FakeResponse(status_code=503), FakeResponse(status_code=404)])
     monkeypatch.setattr("requests.get", lambda *a, **k: next(seq))
 

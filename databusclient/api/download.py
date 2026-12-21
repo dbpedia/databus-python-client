@@ -12,7 +12,7 @@ import contextlib
 import math
 import tempfile
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
@@ -353,6 +353,23 @@ class DownloadAuthError(Exception):
     """Raised when an authorization problem occurs during download."""
 
 
+class _DownloadApiKeySession(requests.Session):
+    """Apply Requests' redirect credential rules to the Databus API key."""
+
+    def __init__(self, protected_url: str, api_key: str):
+        super().__init__()
+        self.protected_url = protected_url
+        self.api_key = api_key
+
+    def send(self, request: requests.PreparedRequest, **kwargs) -> requests.Response:
+        # Requests calls send on every hop, including the initial request.
+        if self.should_strip_auth(self.protected_url, request.url):
+            request.headers.pop("X-API-KEY", None)
+        else:
+            request.headers["X-API-KEY"] = self.api_key
+        return super().send(request, **kwargs)
+
+
 def format_download_connection_error(error: requests.exceptions.ConnectionError | requests.exceptions.Timeout) -> str:
     """Return a concise message for a failed download connection."""
     request = getattr(error, "request", None)
@@ -655,6 +672,81 @@ def _download_file(
             time.sleep(delay)
 
 
+def _open_download(
+    source_url: str,
+    headers: dict,
+    vault_token_file: str | None,
+    databus_key: str | None,
+    auth_url: str | None,
+    client_id: str | None,
+) -> requests.Response:
+    """Start a download at its original URL, answering authorization challenges.
+
+    `headers` go out on every request, so a Range header survives the retries.
+    """
+    # --- 1. Start the download at the original file URL ---
+    # Databus counts this GET before redirecting it to the file server
+    response = requests.get(source_url, headers=headers, stream=True, timeout=30)
+
+    # --- 2. Retry at the server that returned 401 ---
+    # A storage challenge has already gone through Databus, so retry there directly.
+    if response.status_code == 401 and databus_key:
+        challenge_url = response.url
+        if urlparse(challenge_url).hostname not in VAULT_REQUIRED_HOSTS:
+            response.close()
+            with _DownloadApiKeySession(challenge_url, databus_key) as session:
+                response = session.get(challenge_url, headers=headers, stream=True, timeout=30)
+
+    # --- 3. Handle Vault challenges and other authorization errors ---
+    # An API-key retry can also redirect to Vault.
+    if response.status_code == 401:
+        response.close()
+        challenge_url = response.url
+        host = urlparse(challenge_url).hostname
+        if host in VAULT_REQUIRED_HOSTS and not vault_token_file:
+            raise DownloadAuthError(
+                f"Vault token required for host '{host}', but no token was provided. Please use --vault-token."
+            )
+        if "bearer" not in response.headers.get("WWW-Authenticate", "").lower():
+            raise DownloadAuthError(
+                "Unauthorized: access denied. Check your --databus-key or --vault-token settings."
+            )
+        if host not in VAULT_REQUIRED_HOSTS:
+            raise DownloadAuthError(
+                "Server requests Bearer authentication but this host is not configured for Vault token exchange."
+                " Try providing a databus API key with --databus-key or contact your administrator."
+            )
+
+        vault_token = __get_vault_access__(
+            challenge_url, vault_token_file, auth_url, client_id
+        )
+        response = requests.get(
+            challenge_url,
+            headers={**headers, "Authorization": f"Bearer {vault_token}"},
+            stream=True,
+            timeout=30,
+        )
+
+        # Map common auth failures to friendly messages
+        if response.status_code == 401:
+            response.close()
+            raise DownloadAuthError(
+                "Vault token is invalid or expired. Please generate a new token."
+            )
+        if response.status_code == 403:
+            response.close()
+            raise DownloadAuthError(
+                "Vault token is valid but has insufficient permissions to access this file."
+            )
+
+    if response.status_code == 403:
+        response.close()
+        raise DownloadAuthError(
+            "Access forbidden: your token or API key does not have permission to download this file."
+        )
+    return response
+
+
 def _download_file_once(
     url,
     localDir,
@@ -688,7 +780,7 @@ def _download_file_once(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
         expected_checksum: The expected checksum of the file.
     """
@@ -706,127 +798,26 @@ def _download_file_once(
     if dirpath:
         os.makedirs(dirpath, exist_ok=True)  # Create the necessary directories
 
-    # --- 1. Get redirect URL by requesting HEAD ---
-    headers = {"User-Agent": DEFAULT_USER_AGENT if user_agent is None else user_agent}
-
-    # --- 1a. public databus ---
-    response = requests.head(url, headers=headers, timeout=30, allow_redirects=False)
-
-    # Check for redirect and update URL if necessary
-    if response.headers.get("Location") and response.status_code in [
-        301,
-        302,
-        303,
-        307,
-        308,
-    ]:
-        url = urljoin(url, response.headers["Location"])
-        print("Redirects url: ", url)
-        # Re-do HEAD request on redirect URL
-        response = requests.head(url, headers=headers, timeout=30)
-
-    # Extract hostname from final URL (after redirect) to check if vault token needed.
-    # This is the actual download location that may require authentication.
-    parsed = urlparse(url)
-    host = parsed.hostname
-
-    # --- 1b. Handle 401 on HEAD request ---
-    if response.status_code == 401:
-        # Check if this is a vault-required host
-        if host in VAULT_REQUIRED_HOSTS:
-            # Vault-required host: need vault token
-            if not vault_token_file:
-                raise DownloadAuthError(
-                    f"Vault token required for host '{host}', but no token was provided. Please use --vault-token."
-                )
-            # Token provided; will handle in GET request below
-        else:
-            # Not a vault host; might need databus API key
-            if not databus_key:
-                raise DownloadAuthError(
-                    "Databus API key not given for protected download"
-                )
-            headers["X-API-KEY"] = databus_key
-            response = requests.head(url, headers=headers, timeout=30)
-
-    # --- 2. Try direct GET to redirected URL ---
-    headers["Accept-Encoding"] = (
-        "identity"  # disable gzip to get correct content-length
-    )
+    headers = {
+        "User-Agent": DEFAULT_USER_AGENT if user_agent is None else user_agent,
+        "Accept-Encoding": "identity",  # Keep Content-Length consistent with the body.
+    }
     # Data is staged in <dir>/.databus-partial/<file> and moved into place when
     # complete. A partial file left by an interrupted attempt is resumed with a
     # Range request; If-Range makes the server send the whole file instead if it
     # changed since the partial was written.
     part_path, meta_path = _partial_paths(filename)
     resume_offset, resume_validator, resume_final_url = _read_resume_state(
-        url, part_path, meta_path
+        source_url, part_path, meta_path
     )
     if resume_offset:
         headers["Range"] = f"bytes={resume_offset}-"
         headers["If-Range"] = resume_validator
         print(f"Resuming {file} from byte {resume_offset}")
-    response = requests.get(
-        url, headers=headers, stream=True, allow_redirects=True, timeout=30
+    response = _open_download(
+        source_url, headers, vault_token_file, databus_key, auth_url, client_id
     )
     try:
-        www = response.headers.get(
-            "WWW-Authenticate", ""
-        )  # Check if authentication is required
-
-        # --- 3. Handle authentication responses ---
-        # 3a. Server requests Bearer auth. Only attempt token exchange for hosts
-        # we explicitly consider Vault-protected (VAULT_REQUIRED_HOSTS). This avoids
-        # sending tokens to unrelated hosts and makes auth behavior predictable.
-        if response.status_code == 401 and "bearer" in www.lower():
-            # If host is not configured for Vault, do not attempt token exchange.
-            if host not in VAULT_REQUIRED_HOSTS:
-                raise DownloadAuthError(
-                    "Server requests Bearer authentication but this host is not configured for Vault token exchange."
-                    " Try providing a databus API key with --databus-key or contact your administrator."
-                )
-
-            # Host requires Vault; ensure token file provided.
-            if not vault_token_file:
-                raise DownloadAuthError(
-                    f"Vault token required for host '{host}', but no token was provided. Please use --vault-token."
-                )
-
-            # --- 3b. Fetch Vault token and retry ---
-            # Token exchange is potentially sensitive and should only be performed
-            # for known hosts. __get_vault_access__ handles reading the refresh
-            # token and exchanging it; errors are translated to DownloadAuthError
-            # for user-friendly CLI output.
-            vault_token = __get_vault_access__(url, vault_token_file, auth_url, client_id)
-            headers["Authorization"] = f"Bearer {vault_token}"
-
-            # Retry with token
-            close_fn = getattr(response, "close", None)
-            if callable(close_fn):
-                close_fn()
-            response = requests.get(url, headers=headers, stream=True, timeout=30)
-
-            # Map common auth failures to friendly messages
-            if response.status_code == 401:
-                raise DownloadAuthError(
-                    "Vault token is invalid or expired. Please generate a new token."
-                )
-            if response.status_code == 403:
-                raise DownloadAuthError(
-                    "Vault token is valid but has insufficient permissions to access this file."
-                )
-
-        # 3c. Generic forbidden without Bearer challenge
-        if response.status_code == 403:
-            raise DownloadAuthError(
-                "Access forbidden: your token or API key does not have permission to download this file."
-            )
-
-        # 3d. Generic unauthorized without Bearer
-        if response.status_code == 401:
-            raise DownloadAuthError(
-                "Unauthorized: access denied. Check your --databus-key or --vault-token settings."
-            )
-
         resuming = False
         total_size_in_bytes = 0
         restart_reason = None
@@ -837,7 +828,7 @@ def _download_file_once(
             start, end, total = _parse_content_range(
                 response.headers.get("Content-Range", "")
             )
-            final_url = getattr(response, "url", None) or url
+            final_url = response.url or source_url
             if resume_final_url and final_url != resume_final_url:
                 # A strong ETag only identifies a file on one server; a mirror may
                 # reuse it for different bytes.
@@ -858,9 +849,13 @@ def _download_file_once(
             resume_offset = 0
             headers.pop("Range", None)
             headers.pop("If-Range", None)
-            response = requests.get(
-                url, headers=headers, stream=True, allow_redirects=True, timeout=30
+            response = _open_download(
+                source_url, headers, vault_token_file, databus_key, auth_url, client_id
             )
+
+        url = response.url or source_url
+        if url != source_url:
+            print("Redirects url: ", url)
 
         try:
             response.raise_for_status()  # Raise if still failing
@@ -896,8 +891,8 @@ def _download_file_once(
                 with open(meta_path, "w", encoding="utf-8") as mf:
                     json.dump(
                         {
-                            "url": url,
-                            "final_url": getattr(response, "url", None) or url,
+                            "url": source_url,
+                            "final_url": url,
                             "validator": validator,
                         },
                         mf,
@@ -928,7 +923,6 @@ def _download_file_once(
         close_fn = getattr(response, "close", None)
         if callable(close_fn):
             close_fn()
-
     # --- 5. Verify download size ---
     if total_size_in_bytes != 0 and progress_bar.n != total_size_in_bytes:
         if not resumable:
@@ -1235,7 +1229,7 @@ def _download_files(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
         checksums: Dictionary mapping URLs to their expected checksums.
     """
@@ -1430,7 +1424,7 @@ def _download_collection(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
     """
     query = _get_sparql_query_of_collection(uri, databus_key=databus_key)
@@ -1495,7 +1489,7 @@ def _download_version(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
     """
     json_str = fetch_databus_jsonld(uri, databus_key=databus_key)
@@ -1561,7 +1555,7 @@ def _download_artifact(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
     """
     json_str = fetch_databus_jsonld(uri, databus_key=databus_key)
@@ -1694,7 +1688,7 @@ def _download_group(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
     """
     json_str = fetch_databus_jsonld(uri, databus_key=databus_key)
@@ -1793,7 +1787,7 @@ def download(
         base_uri: Base URI for CSV -> Triple conversion (Layer 3).
         graph_mode: Optional graph sidecar mode. Currently supports 'download-url'.
         validate_checksum: Whether to validate checksums after downloading.
-        user_agent: HTTP User-Agent for file HEAD and GET requests. None uses
+        user_agent: HTTP User-Agent for file GET requests. None uses
                     the versioned databus-python-client default.
         max_retries: Maximum retry attempts for transient download failures (0 to disable).
     """
