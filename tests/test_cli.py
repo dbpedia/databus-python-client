@@ -168,7 +168,7 @@ def test_manifest_replay_errors_exit_nonzero(tmp_path, monkeypatch, exc, message
 
     result = CliRunner().invoke(cli.app, ["manifest", "replay", str(manifest_file)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert f"Error: {message}" in result.output
 
@@ -178,7 +178,7 @@ def test_manifest_replay_missing_file_fails(tmp_path):
 
     result = CliRunner().invoke(cli.app, ["manifest", "replay", str(missing)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "does not exist" in result.output
 
 
@@ -222,7 +222,7 @@ def test_manifest_summary_error(tmp_path, monkeypatch):
 
     result = CliRunner().invoke(cli.app, ["manifest", "summary", str(manifest_file)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "Error: corrupt manifest" in result.output
 
@@ -232,7 +232,7 @@ def test_manifest_summary_missing_file_fails(tmp_path):
 
     result = CliRunner().invoke(cli.app, ["manifest", "summary", str(missing)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "does not exist" in result.output
 
 
@@ -333,7 +333,7 @@ def test_workflow_run_parse_error_exits_before_running(tmp_path, monkeypatch):
 
     result = CliRunner().invoke(cli.app, ["workflow", "run", str(workflow_file)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "Error: invalid yaml" in result.output
 
@@ -358,7 +358,7 @@ def test_workflow_run_execution_error_reports_and_writes_manifest(
         ["workflow", "run", str(workflow_file), "--manifest", str(manifest_out)],
     )
 
-    assert result.exit_code != 0
+    assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "Workflow failed." in result.output
     assert "  dl: failed" in result.output
@@ -403,5 +403,5 @@ def test_workflow_run_missing_file_fails(tmp_path):
 
     result = CliRunner().invoke(cli.app, ["workflow", "run", str(missing)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "does not exist" in result.output
