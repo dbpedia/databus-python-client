@@ -182,6 +182,16 @@ def parse_workflow(path: str) -> Dict[str, Any]:
         substituted = _substitute_value(validated, validated["name"])
         validated_steps.append(substituted)
 
+    # ${steps.<name>.<key>} ends the step name at the first '.', so a step
+    # with a '.' in its name could never be referenced by a later step.
+    # Checked on the name after ${ENV} substitution.
+    for step in validated_steps:
+        if "." in step["name"]:
+            raise WorkflowParseError(
+                f"Step name '{step['name']}' must not contain '.', "
+                "so that it can be referenced as ${steps.<name>.<key>}."
+            )
+
     return {
         "manifest": raw.get("manifest"),
         "steps": validated_steps,

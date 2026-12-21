@@ -61,6 +61,41 @@ def test_duplicate_step_names_raise():
         parse_workflow(path)
 
 
+@pytest.mark.parametrize("name", ["fetch.v2", "v1.0-fetch"])
+def test_step_name_with_a_dot_raises(name):
+    """${steps.<name>.<key>} stops the name at the first '.'."""
+    path = _write_yaml({
+        "steps": [{"name": name, "command": "download", "uri": "x"}]
+    })
+    with pytest.raises(WorkflowParseError, match="must not contain"):
+        parse_workflow(path)
+
+
+def test_step_name_with_a_dot_from_env_var_raises(monkeypatch):
+    """The check uses the name after ${ENV} substitution."""
+    monkeypatch.setenv("STEP_NAME", "fetch.v2")
+    path = _write_yaml({
+        "steps": [{"name": "${STEP_NAME}", "command": "download", "uri": "x"}]
+    })
+    with pytest.raises(WorkflowParseError, match="must not contain"):
+        parse_workflow(path)
+
+
+def test_step_name_from_env_var_without_dot_passes(monkeypatch):
+    monkeypatch.setenv("STEP_NAME", "fetch")
+    path = _write_yaml({
+        "steps": [{"name": "${STEP_NAME}", "command": "download", "uri": "x"}]
+    })
+    assert parse_workflow(path)["steps"][0]["name"] == "fetch"
+
+
+def test_step_name_with_dash_and_underscore_passes():
+    path = _write_yaml({
+        "steps": [{"name": "fetch-v2_a", "command": "download", "uri": "x"}]
+    })
+    assert parse_workflow(path)["steps"][0]["name"] == "fetch-v2_a"
+
+
 def test_invalid_command_raises():
     path = _write_yaml({"steps": [{"name": "a", "command": "bogus"}]})
     with pytest.raises(WorkflowParseError, match="invalid command"):
