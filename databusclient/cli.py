@@ -533,9 +533,10 @@ def manifest():
     "dry_run",
     is_flag=True,
     default=False,
-    help="Force a dry-run preview even if the original operation wasn't "
-    "one. If the original delete WAS a dry run, replay already "
-    "previews automatically -- this flag cannot turn that off.",
+    help="For delete replay: force a dry-run preview even if the original "
+    "operation wasn't one. If the original delete WAS a dry run, replay "
+    "already previews automatically -- this flag cannot turn that off. "
+    "Not supported for download and deploy replay.",
 )
 def manifest_replay(manifest_path, localdir, databus, vault_token, databus_key, force, dry_run, apikey):
     """
