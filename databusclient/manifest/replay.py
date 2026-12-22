@@ -305,6 +305,14 @@ def replay_manifest(
 
     replay_params = _validate_replay_params(manifest.get("dbus:replayParams"))
 
+    # Only delete replay has a preview mode. Download and deploy would run
+    # for real, so refuse instead of ignoring the requested dry run.
+    if overrides.get("dry_run") and command != "delete":
+        raise ManifestReplayError(
+            f"--dry-run is only supported for delete replay; "
+            f"{command} replay was not run."
+        )
+
     if command == "download":
         kwargs = _build_download_kwargs(manifest, replay_params, overrides)
         api_download(**kwargs)
