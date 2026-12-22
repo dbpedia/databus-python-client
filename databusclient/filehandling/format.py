@@ -51,6 +51,19 @@ TABULAR_FORMATS = {
     "tsv": "\t",
 }
 
+
+def _dialect(tabular_format: str) -> dict:
+    """csv module options for a tabular format.
+
+    TSV has no quoting (IANA text/tab-separated-values): a '"' is part of
+    the value, e.g. the SPARQL TSV literal "Berlin"@en. CSV keeps the
+    csv module defaults.
+    """
+    if tabular_format == "tsv":
+        return {"quoting": csv.QUOTE_NONE, "quotechar": None}
+    return {}
+
+
 ALL_FORMATS = (
     list(RDF_TRIPLE_FORMATS)
     + list(RDF_QUAD_FORMATS)
@@ -412,7 +425,7 @@ class TSDHandler:
             )
         delimiter = TABULAR_FORMATS[input_format]
         with open(source, "r", newline="", encoding="utf-8-sig") as f:
-            reader = csv.reader(f, delimiter=delimiter)
+            reader = csv.reader(f, delimiter=delimiter, **_dialect(input_format))
             return list(reader)
 
     def write(self, data: list, target: str, output_format: str) -> None:
@@ -431,12 +444,21 @@ class TSDHandler:
                 f"'{output_format}' is not a tabular format. "
                 f"Supported: {list(TABULAR_FORMATS)}"
             )
+        if output_format == "tsv":
+            for row in data:
+                for value in row:
+                    if any(c in str(value) for c in "\t\r\n"):
+                        raise ValueError(
+                            f"Value {str(value)[:40]!r} contains a tab or a line "
+                            "break, which TSV cannot hold; convert to csv "
+                            "instead."
+                        )
         parent = os.path.dirname(target)
         if parent:
             os.makedirs(parent, exist_ok=True)
         delimiter = TABULAR_FORMATS[output_format]
         with open(target, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f, delimiter=delimiter)
+            writer = csv.writer(f, delimiter=delimiter, **_dialect(output_format))
             writer.writerows(data)
 
     def convert(
