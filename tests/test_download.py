@@ -282,4 +282,25 @@ def test_download_files_verifies_shasum(monkeypatch, tmp_path):
 
     assert hashlib.sha256(file_1.read_bytes()).hexdigest() == sha_1
     assert hashlib.sha256(file_2.read_bytes()).hexdigest() == sha_2
-    
+def test_download_files_checksum_mismatch_raises_and_deletes(monkeypatch, tmp_path):
+    import databusclient.api.download as dl
+
+    bad_url = "https://example.org" + "/corrupted.ttl"
+    bad_data = b"corrupted data"
+    wrong_sha = "0000000000000000000000000000000000000000000000000000000000000000"
+
+    contents = {bad_url: bad_data}
+    expected_shas = {bad_url: wrong_sha}
+
+    _mock_download(monkeypatch, contents)
+
+    with pytest.raises(IOError, match="Checksum mismatch"):
+        dl._download_files(
+            [bad_url],
+            str(tmp_path),
+            validate_checksum=True,
+            checksums=expected_shas,
+        )
+
+    bad_file = tmp_path / "corrupted.ttl"
+    assert not bad_file.exists()
