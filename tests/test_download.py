@@ -232,6 +232,47 @@ def test_cli_reports_connection_failure_without_traceback(monkeypatch):
     assert "Traceback" not in result.output
 
 
+def _http_error(status_code, reason, url):
+    response = requests.Response()
+    response.status_code = status_code
+    response.reason = reason
+    response.url = url
+    return requests.exceptions.HTTPError(response=response)
+
+
+def test_cli_reports_missing_databus_uri_without_traceback(monkeypatch):
+    uri = "https://databus.dbpedia.org/example/group/missing-artifact"
+
+    def not_found(**_kwargs):
+        raise _http_error(404, "Not Found", uri)
+
+    monkeypatch.setattr("databusclient.cli.api_download", not_found)
+
+    result = CliRunner().invoke(app, ["download", uri])
+
+    assert result.exit_code == 1
+    assert (
+        f"Error: {uri} was not found (404). "
+        "Check that the Databus URI is correct."
+    ) in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_reports_server_error_without_traceback(monkeypatch):
+    uri = "https://databus.dbpedia.org/example/group/artifact"
+
+    def bad_gateway(**_kwargs):
+        raise _http_error(502, "Bad Gateway", uri)
+
+    monkeypatch.setattr("databusclient.cli.api_download", bad_gateway)
+
+    result = CliRunner().invoke(app, ["download", uri])
+
+    assert result.exit_code == 1
+    assert f"Error: {uri} returned HTTP 502 Bad Gateway." in result.output
+    assert "Traceback" not in result.output
+
+
 def test_converted_output_gets_graph_sidecar_at_final_path(monkeypatch, tmp_path):
     import databusclient.api.download as dl
 
