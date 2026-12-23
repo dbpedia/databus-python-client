@@ -7,10 +7,12 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
+import urllib.error
 from urllib.parse import urlparse
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
+from SPARQLWrapper.SPARQLExceptions import EndPointNotFound, SPARQLWrapperException
 from tqdm import tqdm
 from datetime import datetime, timezone
 
@@ -344,6 +346,10 @@ class DownloadAuthError(Exception):
     """Raised when an authorization problem occurs during download."""
 
 
+class SparqlEndpointError(Exception):
+    """Raised when a SPARQL endpoint answers a query with an error."""
+
+
 class _DownloadApiKeySession(requests.Session):
     """Apply Requests' redirect credential rules to the Databus API key."""
 
@@ -374,6 +380,15 @@ def format_download_connection_error(error: requests.exceptions.ConnectionError 
         f"Could not connect to {host}. "
         "Check the server address and your network connection."
     )
+
+
+def format_download_http_error(error: requests.exceptions.HTTPError) -> str:
+    """Return a concise message for an HTTP error response during a download."""
+    response = error.response
+    if response.status_code == 404:
+        return f"{response.url} was not found (404)."
+    status = f"{response.status_code} {response.reason}".strip()
+    return f"{response.url} returned HTTP {status}."
 
 
 def _extract_checksums_from_jsonld(json_str: str) -> dict:
@@ -949,7 +964,18 @@ def _query_sparql_endpoint(endpoint_url, query, databus_key=None) -> dict:
     sparql.setReturnFormat(JSON)
     if databus_key is not None:
         sparql.setCustomHttpHeaders({"X-API-KEY": databus_key})
-    results = sparql.query().convert()
+    try:
+        results = sparql.query().convert()
+    except EndPointNotFound as e:
+        raise SparqlEndpointError(f"SPARQL endpoint {endpoint_url} was not found (404).") from e
+    except SPARQLWrapperException as e:
+        raise SparqlEndpointError(
+            f"SPARQL endpoint {endpoint_url} returned an error: {e.msg.rstrip('.')}."
+        ) from e
+    except urllib.error.HTTPError as e:
+        raise SparqlEndpointError(
+            f"SPARQL endpoint {endpoint_url} returned HTTP {e.code} {e.reason}."
+        ) from e
     return results
 
 

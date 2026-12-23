@@ -31,3 +31,16 @@ if "SPARQLWrapper" not in sys.modules:
 
     mod.SPARQLWrapper = DummySPARQL
     sys.modules["SPARQLWrapper"] = mod
+
+    exceptions = types.ModuleType("SPARQLWrapper.SPARQLExceptions")
+
+    class SPARQLWrapperException(Exception):
+        msg = "an exception has occurred"
+
+    class EndPointNotFound(SPARQLWrapperException):
+        msg = "It was not possible to connect to the given endpoint: check it is correct"
+
+    exceptions.SPARQLWrapperException = SPARQLWrapperException
+    exceptions.EndPointNotFound = EndPointNotFound
+    mod.SPARQLExceptions = exceptions
+    sys.modules["SPARQLWrapper.SPARQLExceptions"] = exceptions
