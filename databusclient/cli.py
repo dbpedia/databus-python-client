@@ -9,7 +9,7 @@ import requests
 from databusclient import __version__
 import databusclient.api.deploy as api_deploy
 from databusclient.api.delete import delete as api_delete
-from databusclient.api.download import DownloadAuthError, download as api_download, format_download_connection_error, format_download_http_error
+from databusclient.api.download import DownloadAuthError, SparqlEndpointError, download as api_download, format_download_connection_error, format_download_http_error
 from databusclient.manifest.context import ManifestContext
 from databusclient.manifest.writer import ManifestWriter
 from databusclient.manifest.replay import ManifestReplayError, replay_manifest, load_manifest
@@ -397,7 +397,7 @@ def download(
             user_agent=user_agent,
             manifest_context=manifest_context,
         )
-    except DownloadAuthError as e:
+    except (DownloadAuthError, SparqlEndpointError) as e:
         if manifest_context:
             manifest_context.record_operation_error(e)
         raise click.ClickException(str(e))

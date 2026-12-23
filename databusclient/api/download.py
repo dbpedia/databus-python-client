@@ -7,10 +7,12 @@ from typing import List, Optional, Tuple
 import re
 import shutil
 import tempfile
+import urllib.error
 from urllib.parse import urlparse
 
 import requests
 from SPARQLWrapper import JSON, SPARQLWrapper
+from SPARQLWrapper.SPARQLExceptions import EndPointNotFound, SPARQLWrapperException
 from tqdm import tqdm
 from datetime import datetime, timezone
 
@@ -342,6 +344,10 @@ VAULT_REQUIRED_HOSTS = {
 
 class DownloadAuthError(Exception):
     """Raised when an authorization problem occurs during download."""
+
+
+class SparqlEndpointError(Exception):
+    """Raised when a SPARQL endpoint answers a query with an error."""
 
 
 class _DownloadApiKeySession(requests.Session):
@@ -958,7 +964,18 @@ def _query_sparql_endpoint(endpoint_url, query, databus_key=None) -> dict:
     sparql.setReturnFormat(JSON)
     if databus_key is not None:
         sparql.setCustomHttpHeaders({"X-API-KEY": databus_key})
-    results = sparql.query().convert()
+    try:
+        results = sparql.query().convert()
+    except EndPointNotFound as e:
+        raise SparqlEndpointError(f"SPARQL endpoint {endpoint_url} was not found (404).") from e
+    except SPARQLWrapperException as e:
+        raise SparqlEndpointError(
+            f"SPARQL endpoint {endpoint_url} returned an error: {e.msg.rstrip('.')}."
+        ) from e
+    except urllib.error.HTTPError as e:
+        raise SparqlEndpointError(
+            f"SPARQL endpoint {endpoint_url} returned HTTP {e.code} {e.reason}."
+        ) from e
     return results
 
 

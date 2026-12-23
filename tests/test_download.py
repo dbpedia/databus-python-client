@@ -1,10 +1,12 @@
 """Download Tests"""
 
 import bz2
+import urllib.error
 
 import pytest
 import requests
 from click.testing import CliRunner
+from SPARQLWrapper.SPARQLExceptions import EndPointNotFound, SPARQLWrapperException
 
 from databusclient.api.download import download as api_download
 from databusclient.cli import app
@@ -267,6 +269,81 @@ def test_cli_reports_server_error_without_traceback(monkeypatch):
 
     assert result.exit_code == 1
     assert f"Error: {uri} returned HTTP 502 Bad Gateway." in result.output
+    assert "Traceback" not in result.output
+
+
+def _failing_sparql(error):
+    class FailingSPARQL:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def setMethod(self, method):
+            pass
+
+        def setQuery(self, query):
+            pass
+
+        def setReturnFormat(self, return_format):
+            pass
+
+        def setCustomHttpHeaders(self, headers):
+            pass
+
+        def query(self):
+            raise error
+
+    return FailingSPARQL
+
+
+class _URITooLong(SPARQLWrapperException):
+    msg = "The URI is too long. Check the request method."
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            EndPointNotFound(),
+            f"SPARQL endpoint {DEFAULT_ENDPOINT} was not found (404).",
+        ),
+        (
+            urllib.error.HTTPError(DEFAULT_ENDPOINT, 502, "Bad Gateway", None, None),
+            f"SPARQL endpoint {DEFAULT_ENDPOINT} returned HTTP 502 Bad Gateway.",
+        ),
+        (
+            _URITooLong(),
+            f"SPARQL endpoint {DEFAULT_ENDPOINT} returned an error: "
+            "The URI is too long. Check the request method.",
+        ),
+    ],
+)
+def test_sparql_endpoint_errors_are_reported_cleanly(monkeypatch, error, message):
+    import databusclient.api.download as dl
+
+    monkeypatch.setattr(dl, "SPARQLWrapper", _failing_sparql(error))
+
+    with pytest.raises(dl.SparqlEndpointError) as excinfo:
+        dl._query_sparql_endpoint(DEFAULT_ENDPOINT, "SELECT ?file WHERE {}")
+
+    assert str(excinfo.value) == message
+
+
+def test_cli_reports_sparql_endpoint_error_without_traceback(monkeypatch):
+    import databusclient.api.download as dl
+
+    def endpoint_error(**_kwargs):
+        raise dl.SparqlEndpointError(
+            f"SPARQL endpoint {DEFAULT_ENDPOINT} returned HTTP 502 Bad Gateway."
+        )
+
+    monkeypatch.setattr("databusclient.cli.api_download", endpoint_error)
+
+    result = CliRunner().invoke(app, ["download", "SELECT ?file WHERE {}"])
+
+    assert result.exit_code == 1
+    assert (
+        f"Error: SPARQL endpoint {DEFAULT_ENDPOINT} returned HTTP 502 Bad Gateway."
+    ) in result.output
     assert "Traceback" not in result.output
 
 
