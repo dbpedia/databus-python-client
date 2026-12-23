@@ -251,10 +251,7 @@ def test_cli_reports_missing_databus_uri_without_traceback(monkeypatch):
     result = CliRunner().invoke(app, ["download", uri])
 
     assert result.exit_code == 1
-    assert (
-        f"Error: {uri} was not found (404). "
-        "Check that the Databus URI is correct."
-    ) in result.output
+    assert f"Error: {uri} was not found (404)." in result.output
     assert "Traceback" not in result.output
 
 

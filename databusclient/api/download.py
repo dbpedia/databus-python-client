@@ -380,7 +380,7 @@ def format_download_http_error(error: requests.exceptions.HTTPError) -> str:
     """Return a concise message for an HTTP error response during a download."""
     response = error.response
     if response.status_code == 404:
-        return f"{response.url} was not found (404). Check that the Databus URI is correct."
+        return f"{response.url} was not found (404)."
     status = f"{response.status_code} {response.reason}".strip()
     return f"{response.url} returned HTTP {status}."
 
