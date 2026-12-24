@@ -469,7 +469,7 @@ def delete(databusuris: List[str], databus_key: str, dry_run: bool, force: bool,
     except Exception as exc:
         if manifest_context:
             manifest_context.record_operation_error(exc)
-        raise
+        raise click.ClickException(str(exc))
     finally:
         if manifest_path and manifest_context is not None:
             try:
