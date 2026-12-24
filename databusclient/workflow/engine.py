@@ -12,6 +12,9 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
+import requests
+
+from databusclient.api.download import format_download_connection_error
 from databusclient.manifest.context import ManifestContext
 from databusclient.workflow.context import StepContext
 from databusclient.workflow.steps import STEP_REGISTRY
@@ -19,6 +22,12 @@ from databusclient.workflow.steps import STEP_REGISTRY
 
 class WorkflowExecutionError(Exception):
     """Raised when a workflow step fails and on_error is 'fail' (or defaults to it)."""
+
+
+def _format_step_error(error: Exception) -> str:
+    if isinstance(error, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+        return format_download_connection_error(error)
+    return str(error)
 
 
 class StepResult:
@@ -74,8 +83,8 @@ class WorkflowEngine:
             if result.status == "failed":
                 # on_error was 'fail' (or defaulted to it) -- stop the workflow.
                 raise WorkflowExecutionError(
-                    f"Step '{result.name}' failed: {result.error}"
-                )
+                    f"Step '{result.name}' failed: {_format_step_error(result.error)}"
+                ) from result.error
         return self.results
 
     def _run_step_with_error_handling(self, step_config: Dict[str, Any]) -> StepResult:
@@ -102,7 +111,7 @@ class WorkflowEngine:
         except Exception as exc:
             self._finish_step_manifest(step_manifest_ctx, name, error=exc)
             if on_error == "continue":
-                print(f"WARNING: step '{name}' failed and on_error is 'continue': {exc}")
+                print(f"WARNING: step '{name}' failed and on_error is 'continue': {_format_step_error(exc)}")
                 return StepResult(name, "skipped_error", error=exc)
             # on_error == "fail" (or missing/defaulted to fail)
             return StepResult(name, "failed", error=exc)
@@ -168,7 +177,7 @@ class WorkflowEngine:
                 last_error = exc
                 print(
                     f"WARNING: step '{name}' attempt {attempt}/{max_attempts} "
-                    f"failed: {exc}"
+                    f"failed: {_format_step_error(exc)}"
                 )
                 if attempt == max_attempts:
                     self._finish_step_manifest(step_manifest_ctx, name, error=exc)
