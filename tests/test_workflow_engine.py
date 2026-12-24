@@ -1,8 +1,43 @@
 """Tests for WorkflowEngine (Milestone 4)."""
 
 import pytest
+import requests
 
 from databusclient.workflow.engine import WorkflowEngine, WorkflowExecutionError
+
+
+def test_connection_failure_uses_clear_message_and_preserves_cause(monkeypatch):
+    class FailingStep:
+        def run(self, step_config, context):
+            request = requests.Request("GET", "http://127.0.0.1:9").prepare()
+            raise requests.ConnectionError("HTTPConnectionPool(host='127.0.0.1', port=9)", request=request)
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", FailingStep)
+
+    with pytest.raises(WorkflowExecutionError, match="Could not connect to 127.0.0.1") as error:
+        WorkflowEngine().run([{"name": "fetch", "command": "download"}])
+
+    assert "HTTPConnectionPool" not in str(error.value)
+    assert isinstance(error.value.__cause__, requests.ConnectionError)
+
+
+def test_connection_failure_with_continue_prints_clear_message(monkeypatch, capsys):
+    class FailingStep:
+        def run(self, step_config, context):
+            raise requests.ConnectionError("HTTPConnectionPool(host='127.0.0.1', port=9)")
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", FailingStep)
+
+    result = WorkflowEngine().run([{
+        "name": "fetch", "command": "download", "on_error": "continue"
+    }])
+
+    assert result[0].status == "skipped_error"
+    output = capsys.readouterr().out
+    assert "Could not connect to the remote server" in output
+    assert "HTTPConnectionPool" not in output
 
 def test_runs_steps_in_order(monkeypatch):
     order = []
