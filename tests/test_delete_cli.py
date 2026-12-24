@@ -41,3 +41,24 @@ def test_cli_delete_cancel_aborts_cleanly(monkeypatch):
     assert result.exit_code == 1
     assert "Aborted!" in result.output
     assert "Traceback" not in result.output
+
+
+def test_cli_delete_eof_at_prompt_aborts_cleanly(monkeypatch):
+    def eof_delete(**_kwargs):
+        raise EOFError
+
+    monkeypatch.setattr("databusclient.cli.api_delete", eof_delete)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "delete",
+            "https://databus.dbpedia.org/example/group/artifact/v1.0",
+            "--databus-key",
+            "dummy",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "Aborted!" in result.output
+    assert "Traceback" not in result.output

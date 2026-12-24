@@ -466,6 +466,11 @@ def delete(databusuris: List[str], databus_key: str, dry_run: bool, force: bool,
             force=force,
             manifest_context=manifest_context,
         )
+    except EOFError as exc:
+        # Ctrl+D at the confirmation prompt: let Click report "Aborted!".
+        if manifest_context:
+            manifest_context.record_operation_error(exc)
+        raise
     except Exception as exc:
         if manifest_context:
             manifest_context.record_operation_error(exc)
