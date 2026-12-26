@@ -12,8 +12,25 @@ from __future__ import annotations
 import re
 from typing import Any, Dict
 
-# Matches a single ${steps.step_name.key} token.
-_STEP_REF_RE = re.compile(r"\$\{steps\.([^.}]+)\.([^}]+)\}")
+# Matches any ${steps.*} token (well-formed or malformed) so StepContext
+# validates every token that WorkflowParser defers to runtime resolution.
+_STEP_TOKEN_RE = re.compile(r"\$\{steps\.([^}]*)\}")
+
+
+def _parse_step_ref(ref_body: str, raw_token: str) -> tuple[str, str]:
+    """Parse the '<step_name>.<output_key>' body of a ${steps.*} token."""
+    if "." not in ref_body:
+        raise StepReferenceError(
+            f"Malformed step reference '{raw_token}': "
+            "expected '${steps.<step_name>.<output_key>}'."
+        )
+    step_name, key = ref_body.split(".", 1)
+    if not step_name or not key:
+        raise StepReferenceError(
+            f"Malformed step reference '{raw_token}': "
+            "expected '${steps.<step_name>.<output_key>}'."
+        )
+    return step_name, key
 
 
 class StepReferenceError(Exception):
@@ -77,19 +94,22 @@ class StepContext:
             The value with all ${steps.*} references resolved.
 
         Raises:
-            StepReferenceError: If a referenced step/key is unknown.
+            StepReferenceError: If a referenced step/key is unknown or a
+                ``${steps.*}`` reference is malformed.
         """
         if isinstance(value, str):
-            full_match = _STEP_REF_RE.fullmatch(value)
+            full_match = _STEP_TOKEN_RE.fullmatch(value)
             if full_match:
-                step_name, key = full_match.group(1), full_match.group(2)
+                step_name, key = _parse_step_ref(
+                    full_match.group(1), full_match.group(0)
+                )
                 return self.get_output(step_name, key)
 
             def _replace(match: re.Match) -> str:
-                step_name, key = match.group(1), match.group(2)
+                step_name, key = _parse_step_ref(match.group(1), match.group(0))
                 return str(self.get_output(step_name, key))
 
-            return _STEP_REF_RE.sub(_replace, value)
+            return _STEP_TOKEN_RE.sub(_replace, value)
 
         if isinstance(value, list):
             return [self.resolve(item) for item in value]
