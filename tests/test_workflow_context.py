@@ -3,9 +3,11 @@
 import re
 
 import pytest
+import yaml
 
 from databusclient.workflow.context import StepContext, StepReferenceError
 from databusclient.workflow.engine import WorkflowEngine, WorkflowExecutionError
+from databusclient.workflow.parser import parse_workflow
 
 
 def test_resolve_exact_reference_preserves_type():
@@ -45,6 +47,9 @@ def test_resolve_unknown_step_or_key_raises():
     with pytest.raises(StepReferenceError, match="no recorded output"):
         ctx.resolve("${steps.fetch.nonexistent}")
 
+    with pytest.raises(StepReferenceError, match="no recorded output"):
+        ctx.resolve("${steps.fetch.a.b}")
+
 
 @pytest.mark.parametrize(
     "expr",
@@ -54,6 +59,10 @@ def test_resolve_unknown_step_or_key_raises():
         "${steps..output_files}",
         "${steps..}",
         "${steps.}",
+        "${steps. .output_files}",
+        "${steps.fetch. }",
+        "${steps.fetch.output_files",
+        "prefix-${steps.fetch",
         "prefix-${steps.fetch}-suffix",
         "${steps.fetch.output_files}-${steps.fetch}",
     ],
@@ -77,7 +86,26 @@ def test_resolve_malformed_step_reference_in_nested_structures():
         ctx.resolve({"files": "${steps.fetch.}"})
 
 
-def test_malformed_step_reference_surfaces_as_workflow_execution_error(monkeypatch):
+def test_parsed_workflow_malformed_step_reference_fails_in_engine(tmp_path, monkeypatch):
+    workflow_file = tmp_path / "workflow.yml"
+    workflow_file.write_text(
+        yaml.safe_dump(
+            {
+                "steps": [
+                    {
+                        "name": "publish",
+                        "command": "deploy",
+                        "files": "${steps.fetch}",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_workflow(str(workflow_file))
+    assert parsed["steps"][0]["files"] == "${steps.fetch}"
+
     class ResolveStep:
         def run(self, step_config, context):
             context.resolve(step_config)
@@ -88,4 +116,4 @@ def test_malformed_step_reference_surfaces_as_workflow_execution_error(monkeypat
 
     engine = WorkflowEngine()
     with pytest.raises(WorkflowExecutionError, match=re.escape("Malformed step reference")):
-        engine.run([{"name": "publish", "command": "deploy", "files": "${steps.fetch}"}])
+        engine.run(parsed["steps"])

@@ -12,29 +12,24 @@ from __future__ import annotations
 import re
 from typing import Any, Dict
 
-# Matches any ${steps.*} token (well-formed or malformed) so StepContext
-# validates every token that WorkflowParser defers to runtime resolution.
-_STEP_TOKEN_RE = re.compile(r"\$\{steps\.([^}]*)\}")
+# Matches any ${steps.*} token (well-formed, malformed, or unterminated) so
+# StepContext validates every token that WorkflowParser defers to runtime.
+_STEP_TOKEN_RE = re.compile(r"\$\{steps\.([^}]*)(?:\}|$)")
+
+
+class StepReferenceError(Exception):
+    """Raised when a ${steps.name.key} reference cannot be resolved."""
 
 
 def _parse_step_ref(ref_body: str, raw_token: str) -> tuple[str, str]:
     """Parse the '<step_name>.<output_key>' body of a ${steps.*} token."""
-    if "." not in ref_body:
-        raise StepReferenceError(
-            f"Malformed step reference '{raw_token}': "
-            "expected '${steps.<step_name>.<output_key>}'."
-        )
-    step_name, key = ref_body.split(".", 1)
-    if not step_name or not key:
+    step_name, _, key = ref_body.partition(".")
+    if not raw_token.endswith("}") or not step_name.strip() or not key.strip():
         raise StepReferenceError(
             f"Malformed step reference '{raw_token}': "
             "expected '${steps.<step_name>.<output_key>}'."
         )
     return step_name, key
-
-
-class StepReferenceError(Exception):
-    """Raised when a ${steps.name.key} reference cannot be resolved."""
 
 
 class StepContext:
