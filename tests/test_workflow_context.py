@@ -117,3 +117,12 @@ def test_parsed_workflow_malformed_step_reference_fails_in_engine(tmp_path, monk
     engine = WorkflowEngine()
     with pytest.raises(WorkflowExecutionError, match=re.escape("Malformed step reference")):
         engine.run(parsed["steps"])
+
+
+def test_resolve_malformed_step_reference_does_not_echo_expanded_input():
+    ctx = StepContext()
+
+    for expr in ("${steps.fetch.super_secret_token", "${steps.super_secret_token}"):
+        with pytest.raises(StepReferenceError, match="Malformed step reference") as exc_info:
+            ctx.resolve(expr)
+        assert "super_secret_token" not in str(exc_info.value)

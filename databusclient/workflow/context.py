@@ -23,10 +23,15 @@ class StepReferenceError(Exception):
 
 def _parse_step_ref(ref_body: str, raw_token: str) -> tuple[str, str]:
     """Parse the '<step_name>.<output_key>' body of a ${steps.*} token."""
-    step_name, _, key = ref_body.partition(".")
-    if not raw_token.endswith("}") or not step_name.strip() or not key.strip():
+    if not raw_token.endswith("}"):
         raise StepReferenceError(
-            f"Malformed step reference '{raw_token}': "
+            "Malformed step reference (missing closing '}'): "
+            "expected '${steps.<step_name>.<output_key>}'."
+        )
+    step_name, _, key = ref_body.partition(".")
+    if not step_name.strip() or not key.strip():
+        raise StepReferenceError(
+            "Malformed step reference: "
             "expected '${steps.<step_name>.<output_key>}'."
         )
     return step_name, key
