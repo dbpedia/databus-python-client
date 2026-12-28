@@ -94,15 +94,38 @@ def test_retry_with_invalid_max_attempts_raises():
         parse_workflow(path)
 
 
-def test_valid_retry_config_passes(monkeypatch):
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("max_attempts", True),
+        ("delay_seconds", True),
+        ("delay_seconds", False),
+        ("delay_seconds", float("nan")),
+        ("delay_seconds", float("inf")),
+        ("delay_seconds", float("-inf")),
+    ],
+)
+def test_invalid_retry_numbers_raise_at_parse_time(tmp_path, field, value):
+    retry = {"max_attempts": 2, "delay_seconds": 0}
+    retry[field] = value
+    step = {"name": "fetch", "command": "download", "on_error": "retry", "retry": retry}
+    path = tmp_path / "workflow.yml"
+    path.write_text(yaml.safe_dump({"steps": [step]}), encoding="utf-8")
+
+    with pytest.raises(WorkflowParseError, match=field):
+        parse_workflow(str(path))
+
+
+@pytest.mark.parametrize("delay", [0, 0.25, 5])
+def test_valid_retry_config_passes(delay):
     path = _write_yaml({
         "steps": [{
             "name": "a", "command": "download", "uri": "x", "on_error": "retry",
-            "retry": {"max_attempts": 3, "delay_seconds": 5},
+            "retry": {"max_attempts": 3, "delay_seconds": delay},
         }]
     })
     result = parse_workflow(path)
-    assert result["steps"][0]["retry"]["max_attempts"] == 3
+    assert result["steps"][0]["retry"] == {"max_attempts": 3, "delay_seconds": delay}
 
 
 def test_env_var_substitution(monkeypatch):
