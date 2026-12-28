@@ -9,6 +9,7 @@ each step has actually run, since their values don't exist yet at parse time.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from typing import Any, Dict, List
@@ -134,15 +135,24 @@ def _validate_step(step: Any, index: int, seen_names: set) -> Dict[str, Any]:
                 f"Step '{name}' has on_error: retry but is missing a 'retry' "
                 f"configuration block with 'max_attempts' and 'delay_seconds'."
             )
+        # YAML booleans are Python bools, which also pass isinstance(value, int).
         max_attempts = retry_config.get("max_attempts")
-        if not isinstance(max_attempts, int) or max_attempts < 1:
+        if (
+            isinstance(max_attempts, bool)
+            or not isinstance(max_attempts, int)
+            or max_attempts < 1
+        ):
             raise WorkflowParseError(
                 f"Step '{name}' retry.max_attempts must be a positive integer."
             )
         delay_seconds = retry_config.get("delay_seconds")
-        if not isinstance(delay_seconds, (int, float)) or delay_seconds < 0:
+        if (
+            isinstance(delay_seconds, bool)
+            or not isinstance(delay_seconds, (int, float))
+            or not 0 <= delay_seconds < math.inf
+        ):
             raise WorkflowParseError(
-                f"Step '{name}' retry.delay_seconds must be a non-negative number."
+                f"Step '{name}' retry.delay_seconds must be a finite, non-negative number."
             )
 
     return step

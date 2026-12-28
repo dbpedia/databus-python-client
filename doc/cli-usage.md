@@ -472,6 +472,10 @@ Each step declares an `on_error` behavior (defaults to `fail` if not set):
       delay_seconds: 5
 ```
 
+`max_attempts` must be a positive integer. `delay_seconds` accepts zero or a
+positive, finite number, including fractional seconds. Neither field accepts
+YAML booleans such as `true` or `false`.
+
 A retry re-runs the entire step from scratch, not just the part that failed.
 
 **Delete steps never prompt for confirmation inside a workflow** — since workflows are meant to run unattended, a `delete` step always behaves as if `--force` was passed.
