@@ -244,6 +244,6 @@ def test_delete_reports_read_timeout_without_traceback(monkeypatch):
 
     assert result.exit_code == 1
     assert (
-        "Error: Could not connect to data.dbpedia.org: the request timed out."
+        "Error: data.dbpedia.org did not respond in time. The request may still have been processed."
     ) in result.output
     assert "Traceback" not in result.output

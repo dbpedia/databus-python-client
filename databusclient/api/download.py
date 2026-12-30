@@ -367,6 +367,9 @@ def format_download_connection_error(error: requests.exceptions.ConnectionError 
     request_url = getattr(request, "url", "")
     host = urlparse(request_url).hostname or "the remote server"
 
+    if isinstance(error, requests.exceptions.ReadTimeout):
+        return f"{host} did not respond in time. The request may still have been processed."
+
     if isinstance(error, requests.exceptions.Timeout):
         return f"Could not connect to {host}: the request timed out."
 
