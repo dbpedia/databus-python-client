@@ -162,7 +162,11 @@ class DeployStep:
         # cli.py's own `deploy` command does after a successful deploy.
         if context.manifest_context is not None:
             for url in output_files:
-                context.manifest_context.record_file(url=url, status="success")
+                # Mirror cli.py's deploy command: the manifest records the file
+                # URL, not the "url|key=value" distribution string.
+                context.manifest_context.record_file(
+                    url=str(url).split("|")[0], status="success"
+                )
 
     def _run_classic_mode(self, resolved: Dict[str, Any], name: str) -> list:
         files = resolved.get("files")

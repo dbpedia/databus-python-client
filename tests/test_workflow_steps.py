@@ -570,6 +570,44 @@ def test_deploy_step_records_to_manifest_context_on_success(monkeypatch):
     assert manifest_ctx.files[0]["status"] == "success"
 
 
+def test_deploy_step_records_the_file_url_without_content_variants(monkeypatch):
+    """A 'url|key=value' distribution is recorded by its URL, as cli.py does."""
+    from databusclient.manifest.context import ManifestContext
+
+    def fake_create_dataset(**kwargs):
+        return {"@graph": [{"@id": "fake"}]}
+
+    def fake_deploy(dataid, api_key):
+        pass
+
+    monkeypatch.setattr(
+        "databusclient.workflow.steps.create_dataset", fake_create_dataset
+    )
+    monkeypatch.setattr("databusclient.workflow.steps.api_deploy_call", fake_deploy)
+
+    manifest_ctx = ManifestContext(command="deploy")
+    ctx = StepContext(manifest_context=manifest_ctx)
+    DeployStep().run(
+        {
+            "name": "publish",
+            "command": "deploy",
+            "version_id": "https://databus.dbpedia.org/a/b/c/1.0",
+            "title": "T",
+            "abstract": "A",
+            "description": "D",
+            "license": "https://license.example.org",
+            "api_key": "key123",
+            "files": ["https://example.org/data.ttl|lang=en", "https://example.org/other.ttl"],
+        },
+        ctx,
+    )
+
+    assert [f["url"] for f in manifest_ctx.files] == [
+        "https://example.org/data.ttl",
+        "https://example.org/other.ttl",
+    ]
+
+
 def test_deploy_step_does_nothing_when_no_manifest_context(monkeypatch):
     """No manifest_context set -- must not crash, just skip recording."""
 
