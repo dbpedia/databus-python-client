@@ -39,6 +39,34 @@ def test_connection_failure_with_continue_prints_clear_message(monkeypatch, caps
     assert "Could not connect to the remote server" in output
     assert "HTTPConnectionPool" not in output
 
+def test_timeout_retry_reports_host_and_preserves_final_cause(monkeypatch, capsys):
+    request = requests.Request("GET", "https://example.org/data").prepare()
+    error = requests.Timeout("raw timeout details", request=request)
+    attempts = []
+
+    class FailingStep:
+        def run(self, step_config, context):
+            attempts.append(step_config["name"])
+            raise error
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", FailingStep)
+
+    with pytest.raises(WorkflowExecutionError, match="Could not connect to example.org: the request timed out") as failure:
+        WorkflowEngine().run([{
+            "name": "fetch", "command": "download", "on_error": "retry",
+            "retry": {"max_attempts": 2, "delay_seconds": 0},
+        }])
+
+    assert attempts == ["fetch", "fetch"]
+    assert failure.value.__cause__ is error
+    output = capsys.readouterr().out
+    assert "attempt 1/2" in output
+    assert "attempt 2/2" in output
+    assert output.count("Could not connect to example.org: the request timed out.") == 2
+    assert "raw timeout details" not in output
+
+
 def test_runs_steps_in_order(monkeypatch):
     order = []
 
