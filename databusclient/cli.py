@@ -154,6 +154,10 @@ def deploy(
                 for dist in distributions:
                     url = str(dist).split("|")[0]
                     manifest_context.record_file(url=url, status="success")
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if manifest_context:
+                manifest_context.record_operation_error(exc)
+            raise click.ClickException(format_download_connection_error(exc))
         except Exception as exc:
             if manifest_context:
                 manifest_context.record_operation_error(exc)
@@ -182,6 +186,10 @@ def deploy(
                         sha256=entry.get("checksum"),
                         size_bytes=entry.get("size"),
                     )
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if manifest_context:
+                manifest_context.record_operation_error(exc)
+            raise click.ClickException(format_download_connection_error(exc))
         except Exception as exc:
             if manifest_context:
                 manifest_context.record_operation_error(exc)
@@ -218,6 +226,10 @@ def deploy(
                         sha256=entry.get("checksum"),
                         size_bytes=entry.get("size"),
                     )
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if manifest_context:
+                manifest_context.record_operation_error(exc)
+            raise click.ClickException(format_download_connection_error(exc))
         except Exception as exc:
             if manifest_context:
                 manifest_context.record_operation_error(exc)
@@ -466,6 +478,10 @@ def delete(databusuris: List[str], databus_key: str, dry_run: bool, force: bool,
             force=force,
             manifest_context=manifest_context,
         )
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+        if manifest_context:
+            manifest_context.record_operation_error(exc)
+        raise click.ClickException(format_download_connection_error(exc))
     except Exception as exc:
         if manifest_context:
             manifest_context.record_operation_error(exc)
@@ -574,6 +590,8 @@ def manifest_replay(manifest_path, localdir, databus, vault_token, databus_key, 
         raise click.ClickException(str(e))
     except DownloadAuthError as e:
         raise click.ClickException(str(e))
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        raise click.ClickException(format_download_connection_error(e))
     except ValueError as e:
         raise click.ClickException(str(e))
     except Exception as e:
