@@ -182,6 +182,15 @@ class WorkflowEngine:
                 if attempt == max_attempts:
                     self._finish_step_manifest(step_manifest_ctx, name, error=exc)
                 if attempt < max_attempts:
+                    if (
+                        command in ("deploy", "delete")
+                        and isinstance(exc, requests.exceptions.Timeout)
+                        and not isinstance(exc, requests.exceptions.ConnectTimeout)
+                    ):
+                        print(
+                            f"WARNING: the previous {command} attempt may have already changed server state. "
+                            "Retrying the entire step as configured."
+                        )
                     time.sleep(delay_seconds)
 
         return StepResult(name, "failed", error=last_error, attempts=max_attempts)
