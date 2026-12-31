@@ -1,8 +1,109 @@
 """Tests for WorkflowEngine (Milestone 4)."""
 
 import pytest
+import requests
 
+from databusclient.api.download import format_download_connection_error
 from databusclient.workflow.engine import WorkflowEngine, WorkflowExecutionError
+
+
+def test_connection_failure_uses_clear_message_and_preserves_cause(monkeypatch):
+    class FailingStep:
+        def run(self, step_config, context):
+            request = requests.Request("GET", "http://127.0.0.1:9").prepare()
+            raise requests.ConnectionError("HTTPConnectionPool(host='127.0.0.1', port=9)", request=request)
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", FailingStep)
+
+    with pytest.raises(WorkflowExecutionError, match="Could not connect to 127.0.0.1") as error:
+        WorkflowEngine().run([{"name": "fetch", "command": "download"}])
+
+    assert "HTTPConnectionPool" not in str(error.value)
+    assert isinstance(error.value.__cause__, requests.ConnectionError)
+
+
+def test_connection_failure_with_continue_prints_clear_message(monkeypatch, capsys):
+    class FailingStep:
+        def run(self, step_config, context):
+            raise requests.ConnectionError("HTTPConnectionPool(host='127.0.0.1', port=9)")
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", FailingStep)
+
+    result = WorkflowEngine().run([{
+        "name": "fetch", "command": "download", "on_error": "continue"
+    }])
+
+    assert result[0].status == "skipped_error"
+    output = capsys.readouterr().out
+    assert "Could not connect to the remote server" in output
+    assert "HTTPConnectionPool" not in output
+
+def test_timeout_retry_reports_host_and_preserves_final_cause(monkeypatch, capsys):
+    request = requests.Request("GET", "https://example.org/data").prepare()
+    error = requests.Timeout("raw timeout details", request=request)
+    attempts = []
+
+    class FailingStep:
+        def run(self, step_config, context):
+            attempts.append(step_config["name"])
+            raise error
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", FailingStep)
+
+    message = format_download_connection_error(error)
+    with pytest.raises(WorkflowExecutionError) as failure:
+        WorkflowEngine().run([{
+            "name": "fetch", "command": "download", "on_error": "retry",
+            "retry": {"max_attempts": 2, "delay_seconds": 0},
+        }])
+
+    assert attempts == ["fetch", "fetch"]
+    assert failure.value.__cause__ is error
+    assert message in str(failure.value)
+    output = capsys.readouterr().out
+    assert "attempt 1/2" in output
+    assert "attempt 2/2" in output
+    assert output.count(message) == 2
+    assert "may have already changed server state" not in output
+    assert "raw timeout details" not in output
+
+
+@pytest.mark.parametrize("command,error_type,expect_warning", [
+    ("deploy", requests.ReadTimeout, True),
+    ("deploy", requests.Timeout, True),
+    ("delete", requests.ReadTimeout, True),
+    ("deploy", requests.ConnectTimeout, False),
+    ("download", requests.ReadTimeout, False),
+])
+def test_retry_warns_before_repeating_uncertain_mutating_step(monkeypatch, capsys, command, error_type, expect_warning):
+    attempts = []
+    retry_output = []
+    warning = "may have already changed server state"
+
+    class TimingOutStep:
+        def run(self, step_config, context):
+            if attempts:
+                retry_output.append(capsys.readouterr().out)
+            attempts.append(step_config["name"])
+            raise error_type("timeout")
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, command, TimingOutStep)
+
+    with pytest.raises(WorkflowExecutionError) as failure:
+        WorkflowEngine().run([{
+            "name": "step", "command": command, "on_error": "retry",
+            "retry": {"max_attempts": 2, "delay_seconds": 0},
+        }])
+
+    assert attempts == ["step", "step"]
+    assert isinstance(failure.value.__cause__, error_type)
+    assert (warning in retry_output[0]) == expect_warning
+    assert warning not in capsys.readouterr().out
+
 
 def test_runs_steps_in_order(monkeypatch):
     order = []
