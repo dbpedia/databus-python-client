@@ -312,7 +312,9 @@ def convert_csv_to_rdf(
 ) -> None:
     """Reconstruct RDF triples from a wide tabular file (Layer 3).
 
-    Column headers (except 'resource') become predicate URIs directly.
+    Column headers (except 'resource' and 'graph') become predicate URIs
+    directly. The 'graph' column of a file made from quads is left out, so the
+    triples of all its graphs end up together in the output.
     Each row becomes one RDF subject. Cell values become object literals,
     URIs, or blank nodes depending on their content.
 
@@ -365,9 +367,15 @@ def convert_csv_to_rdf(
         )
 
     resource_idx = header.index("resource")
+    # 'graph' is written by convert_quads_to_csv() and holds the graph URI of
+    # the row. It is not a predicate, and triples have no place for it.
     predicate_columns = [
-        (i, col) for i, col in enumerate(header) if i != resource_idx
+        (i, col)
+        for i, col in enumerate(header)
+        if i != resource_idx and col != "graph"
     ]
+    if "graph" in header:
+        print("Ignoring the 'graph' column: triple formats have no named graphs.")
 
     # Load companion metadata if present
     companion_path = input_file + ".meta.json"
