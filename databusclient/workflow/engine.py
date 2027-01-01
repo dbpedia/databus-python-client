@@ -143,7 +143,10 @@ class WorkflowEngine:
         if self.manifest_context is None or step_manifest_ctx is None:
             return
         self.manifest_context.merge_from(step_manifest_ctx, step_name=step_name)
-        if error is not None:
+        has_recorded_failure = any(
+            entry.get("status") == "failed" for entry in step_manifest_ctx.files
+        )
+        if error is not None and not has_recorded_failure:
             self.manifest_context.record_file(
                 url="(no file-level detail -- step failed before producing one)",
                 status="failed",

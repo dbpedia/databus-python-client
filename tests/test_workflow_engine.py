@@ -220,3 +220,62 @@ def test_workflow_manifest_whole_step_failure_gets_step_tag(monkeypatch):
     assert len(failed) == 1
     assert failed[0]["step"] == "deploy_with_bad_key"
     assert "auth failed" in failed[0]["error_message"]
+
+def test_workflow_manifest_per_file_failure_not_duplicated(monkeypatch):
+    """When a failing step already recorded per-file failure(s), do not append
+    a duplicate synthetic failure entry to the workflow manifest."""
+    from databusclient.manifest.context import ManifestContext
+
+    class PartialFailStep:
+        def run(self, step_config, context):
+            context.manifest_context.record_file(
+                url="https://example.org/missing.ttl",
+                status="failed",
+                error_message="404 Not Found",
+            )
+            raise RuntimeError("404 Not Found")
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", PartialFailStep)
+
+    manifest_ctx = ManifestContext(command="workflow")
+    engine = WorkflowEngine(manifest_context=manifest_ctx)
+
+    with pytest.raises(WorkflowExecutionError):
+        engine.run([{"name": "fetch", "command": "download"}])
+
+    failed = [f for f in manifest_ctx.files if f["status"] == "failed"]
+    assert len(failed) == 1
+    assert failed[0]["url"] == "https://example.org/missing.ttl"
+    assert failed[0]["step"] == "fetch"
+    assert "404 Not Found" in failed[0]["error_message"]
+
+
+def test_workflow_manifest_crash_after_success_still_records_failure(monkeypatch):
+    """If a step recorded only successful file(s) and then crashed before
+    recording a per-file failure, still append the synthetic failure entry."""
+    from databusclient.manifest.context import ManifestContext
+
+    class CrashAfterSuccessStep:
+        def run(self, step_config, context):
+            context.manifest_context.record_file(
+                url="https://example.org/ok.ttl",
+                status="success",
+            )
+            raise RuntimeError("unexpected crash")
+
+    from databusclient.workflow import steps as steps_module
+    monkeypatch.setitem(steps_module.STEP_REGISTRY, "download", CrashAfterSuccessStep)
+
+    manifest_ctx = ManifestContext(command="workflow")
+    engine = WorkflowEngine(manifest_context=manifest_ctx)
+
+    with pytest.raises(WorkflowExecutionError):
+        engine.run([{"name": "fetch", "command": "download"}])
+
+    succeeded = [f for f in manifest_ctx.files if f["status"] == "success"]
+    failed = [f for f in manifest_ctx.files if f["status"] == "failed"]
+    assert len(succeeded) == 1
+    assert len(failed) == 1
+    assert failed[0]["step"] == "fetch"
+    assert "unexpected crash" in failed[0]["error_message"]
