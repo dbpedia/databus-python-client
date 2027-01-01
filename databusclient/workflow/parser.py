@@ -183,6 +183,6 @@ def parse_workflow(path: str) -> Dict[str, Any]:
         validated_steps.append(substituted)
 
     return {
-        "manifest": raw.get("manifest"),
+        "manifest": _substitute_value(raw.get("manifest"), "manifest"),
         "steps": validated_steps,
     }
