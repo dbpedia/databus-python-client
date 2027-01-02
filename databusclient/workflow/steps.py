@@ -29,6 +29,28 @@ class StepValidationError(Exception):
     """Raised when a step's config is missing a required, command-specific field."""
 
 
+_BOOL_STRINGS = {"true": True, "false": False, "yes": True, "no": False}
+
+
+def _get_bool(config: Dict[str, Any], key: str, step_name: str) -> bool:
+    """Read a boolean step field.
+
+    Values from ${VAR} substitution arrive as text, and any non-empty text
+    (including "false") is truthy in Python, so it has to be parsed.
+    """
+    value = config.get(key)
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in _BOOL_STRINGS:
+        return _BOOL_STRINGS[text]
+    raise StepValidationError(
+        f"Step '{step_name}': '{key}' must be true or false, got '{value}'."
+    )
+
+
 class DownloadStep:
     """Adapts a workflow step to a call to download().
 
@@ -75,14 +97,14 @@ class DownloadStep:
             databusURIs=uris,
             token=resolved.get("vault_token"),
             databus_key=resolved.get("databus_key"),
-            all_versions=resolved.get("all_versions", False),
+            all_versions=_get_bool(resolved, "all_versions", name),
             compression=resolved.get("convert_to") or resolved.get("compression"),
             convert_format=resolved.get("format"),
             graph_name=resolved.get("graph_name"),
             base_uri=resolved.get("base_uri"),
             graph_mode=resolved.get("graph_mode"),
             user_agent=resolved.get("user_agent"),
-            validate_checksum=resolved.get("validate_checksum", False),
+            validate_checksum=_get_bool(resolved, "validate_checksum", name),
             manifest_context=capture_context,
         )
 
@@ -245,7 +267,7 @@ class DeleteStep:
         api_delete(
             databusURIs=uris,
             databus_key=api_key,
-            dry_run=resolved.get("dry_run", False),
+            dry_run=_get_bool(resolved, "dry_run", name),
             force=True,
             manifest_context=context.manifest_context,
         )
