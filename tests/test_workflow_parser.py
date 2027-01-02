@@ -178,3 +178,27 @@ def test_empty_braces_pass_through_unchanged():
     })
     result = parse_workflow(path)
     assert result["steps"][0]["uri"] == "${}/data"
+
+def test_manifest_path_substitutes_environment_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUN_ID", "42")
+    workflow = tmp_path / "workflow.yml"
+    workflow.write_text(
+        "manifest: run-${RUN_ID}.jsonld\n"
+        "steps:\n"
+        "  - name: fetch\n"
+        "    command: download\n"
+    )
+    assert parse_workflow(str(workflow))["manifest"] == "run-42.jsonld"
+
+
+def test_unset_manifest_variable_names_the_manifest_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUN_ID", raising=False)
+    workflow = tmp_path / "workflow.yml"
+    workflow.write_text(
+        "manifest: run-${RUN_ID}.jsonld\n"
+        "steps:\n"
+        "  - name: fetch\n"
+        "    command: download\n"
+    )
+    with pytest.raises(MissingEnvVarError, match="Top-level 'manifest' references"):
+        parse_workflow(str(workflow))
