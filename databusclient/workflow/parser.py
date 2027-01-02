@@ -41,7 +41,7 @@ def _load_yaml(path: str) -> Any:
         raise WorkflowParseError(f"Workflow file is not valid YAML: {path}\n{e}") from e
 
 
-def _substitute_value(value: Any, step_name: str) -> Any:
+def _substitute_value(value: Any, context: str) -> Any:
     """Recursively substitute ${VAR_NAME} environment variables in a value.
 
     Tokens of the form ${steps.*} are left untouched -- they are resolved
@@ -51,7 +51,7 @@ def _substitute_value(value: Any, step_name: str) -> Any:
 
     Args:
         value: A string, list, dict, or scalar value from the parsed YAML.
-        step_name: Name of the step this value belongs to (for error messages).
+        context: Where the value comes from, used in error messages.
 
     Returns:
         The value with environment variables substituted.
@@ -68,7 +68,7 @@ def _substitute_value(value: Any, step_name: str) -> Any:
             env_value = os.environ.get(token)
             if env_value is None:
                 raise MissingEnvVarError(
-                    f"Step '{step_name}' references environment variable "
+                    f"{context} references environment variable "
                     f"'{token}' which is not set."
                 )
             return env_value
@@ -76,10 +76,10 @@ def _substitute_value(value: Any, step_name: str) -> Any:
         return _TOKEN_RE.sub(_replace, value)
 
     if isinstance(value, list):
-        return [_substitute_value(item, step_name) for item in value]
+        return [_substitute_value(item, context) for item in value]
 
     if isinstance(value, dict):
-        return {k: _substitute_value(v, step_name) for k, v in value.items()}
+        return {k: _substitute_value(v, context) for k, v in value.items()}
 
     return value
 
@@ -179,10 +179,10 @@ def parse_workflow(path: str) -> Dict[str, Any]:
     validated_steps: List[Dict[str, Any]] = []
     for index, step in enumerate(steps):
         validated = _validate_step(step, index, seen_names)
-        substituted = _substitute_value(validated, validated["name"])
+        substituted = _substitute_value(validated, f"Step '{validated['name']}'")
         validated_steps.append(substituted)
 
     return {
-        "manifest": _substitute_value(raw.get("manifest"), "manifest"),
+        "manifest": _substitute_value(raw.get("manifest"), "Top-level 'manifest'"),
         "steps": validated_steps,
     }
